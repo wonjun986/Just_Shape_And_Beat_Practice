@@ -13,9 +13,18 @@ public class OrbitBreakDemo : MonoBehaviour
             new GameObject("Orbit Break").AddComponent<OrbitBreakDemo>();
     }
     struct Beam { public Vector2 point; public float angle, fire; }
+    struct DashEcho
+    {
+        public Vector2 position;
+        public float born;
+    }
     readonly List<Beam> beams = new List<Beam>();
+    readonly List<DashEcho> dashEchoes = new List<DashEcho>();
+    const float EchoLifetime = .28f;
+    const float EchoInterval = .018f;
     Vector2 pos;
     float time, dash, shield;
+    float lastEchoTime;
     int hp, beat;
     AudioSource music;
     OrbitBreakBoss boss;
@@ -57,6 +66,8 @@ public class OrbitBreakDemo : MonoBehaviour
     void ResetRound()
     {
         beams.Clear();
+        dashEchoes.Clear();
+        lastEchoTime = float.NegativeInfinity;
         boss.Reset();
         pos = new Vector2(500,280);
         time = shield = beat = 0;
@@ -109,14 +120,17 @@ public class OrbitBreakDemo : MonoBehaviour
             float dt=Mathf.Min(.01f,target-time);
             time+=dt;
             bool fast=time-dash<.15f;
+            Vector2 previousPos = pos;
             pos+=direction*(fast?1050:295)*dt;
             pos.x=Mathf.Clamp(pos.x,12,988);
             pos.y=Mathf.Clamp(pos.y,12,548);
+            UpdateDashEchoes(previousPos, fast);
             if((int)(time*2)>beat)
             {
                 beat++;
                 boss.ScheduleVolley(beat, pos);
-                if(beat>=2 && beat<=62 && (beat%2==0 || beat>=48))
+                if(beat>=2 && beat<=62 && (beat%2==0 || beat>=48)
+                    && !boss.IsSpecialAttack(beat*.5f) && !boss.IsSpecialAttack((beat+1)*.5f))
                 {
                     int n=beat/2%(beat<16?2:4);
                     float angle=n==0?0:n==1?90:n==2?37:-37;
@@ -139,6 +153,18 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
     }
+    void UpdateDashEchoes(Vector2 previousPos, bool fast)
+    {
+        while(dashEchoes.Count > 0 && time - dashEchoes[0].born >= EchoLifetime)
+            dashEchoes.RemoveAt(0);
+
+        if(!fast || (pos - previousPos).sqrMagnitude < .001f || time - lastEchoTime < EchoInterval)
+            return;
+
+        dashEchoes.Add(new DashEcho { position = previousPos, born = time });
+        lastEchoTime = time;
+    }
+
     void TakeDamage()
     {
         shield = time + 1.3f;
@@ -148,6 +174,19 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         GUI.color=color;
         GUI.DrawTexture(new Rect(x,y,w,h),Texture2D.whiteTexture);
+    }
+    void DrawDashEchoes()
+    {
+        foreach(DashEcho echo in dashEchoes)
+        {
+            float fade = Mathf.Clamp01(1 - (time - echo.born) / EchoLifetime);
+            float glowSize = Mathf.Lerp(8, 34, fade);
+            float squareSize = Mathf.Lerp(4, 18, fade);
+            Color glow = new Color(Mint.r, Mint.g, Mint.b, .14f * fade);
+            Color afterimage = new Color(Mint.r, Mint.g, Mint.b, .65f * fade * fade);
+            Box(echo.position.x - glowSize / 2, echo.position.y - glowSize / 2, glowSize, glowSize, glow);
+            Box(echo.position.x - squareSize / 2, echo.position.y - squareSize / 2, squareSize, squareSize, afterimage);
+        }
     }
     void OnGUI()
     {
@@ -162,6 +201,7 @@ public class OrbitBreakDemo : MonoBehaviour
         Box(0,0,1000,560,new Color(.04f,.07f,.15f));
         var grid=new Color(.09f,.14f,.23f);
         for(int i=0;i<1000;i+=40){ Box(i,0,1,560,grid); Box(0,i,1000,1,grid); }
+        DrawDashEchoes();
         var matrix=GUI.matrix;
         foreach(var b in beams)
         {

@@ -5,17 +5,22 @@ using UnityEngine;
 internal static class OrbitBreakPreview
 {
     private const string PreviewRequest = "Library/OrbitBreakPreview.request";
+    private static double nextCheck;
 
     [InitializeOnLoadMethod]
     private static void CheckPreviewRequest()
     {
-        if (File.Exists(PreviewRequest))
-            EditorApplication.update += OpenRequestedPreview;
+        EditorApplication.update -= OpenRequestedPreview;
+        EditorApplication.update += OpenRequestedPreview;
     }
 
     private static void OpenRequestedPreview()
     {
-        if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+        if (EditorApplication.timeSinceStartup < nextCheck)
+            return;
+        nextCheck = EditorApplication.timeSinceStartup + .5;
+
+        if (!File.Exists(PreviewRequest) || EditorApplication.isCompiling || EditorApplication.isUpdating)
             return;
 
         if (EditorApplication.isPlaying)
@@ -26,10 +31,6 @@ internal static class OrbitBreakPreview
         }
 
         if (EditorApplication.isPlayingOrWillChangePlaymode)
-            return;
-
-        EditorApplication.update -= OpenRequestedPreview;
-        if (!File.Exists(PreviewRequest))
             return;
 
         File.Delete(PreviewRequest);
