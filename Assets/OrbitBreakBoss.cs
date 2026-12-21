@@ -13,6 +13,10 @@ internal sealed class OrbitBreakBoss
     private static readonly float[] RushStarts = { 2.5f, 18.5f };
     private static readonly float[] CannonStarts = { 8f, 24f };
     public const float IntroDuration = 2f;
+    public const float DefeatDuration = 3f;
+    public const float DefeatClearTime = 2.5f;
+    public const float CoreBreakTime = 2f;
+    public static readonly IReadOnlyList<float> DefeatImpactTimes = new float[] { 0, .5f, 1, 1.5f, CoreBreakTime };
     private const float RushDuration = 1.5f;
     private const float RushWarning = 1f;
     private const float RushRecovery = 1f;
@@ -92,6 +96,12 @@ internal sealed class OrbitBreakBoss
         bullets.Clear();
         fireTime = -1;
         previousTime = 0;
+    }
+
+    public void BeginDefeat()
+    {
+        bullets.Clear();
+        fireTime = -1;
     }
 
     public void Dispose()
@@ -437,22 +447,47 @@ internal sealed class OrbitBreakBoss
         return PopProgress(elapsed, start, .32f);
     }
 
+    private static float ArmBreakTime(int side, int index)
+    {
+        return (side < 0 ? .5f : 1f) + (3 - index) * .055f;
+    }
+
+    private static float CannonBreakTime(int index)
+    {
+        return 1.5f + index * .085f;
+    }
+
+    private static float DefeatArmReveal(float introElapsed, int side, int index, float defeatElapsed)
+    {
+        if (defeatElapsed >= ArmBreakTime(side, index))
+            return 0;
+        return ArmReveal(introElapsed, side, index);
+    }
+
+    private static float DefeatCannonReveal(float defeatElapsed, int index)
+    {
+        if (defeatElapsed >= CannonBreakTime(index))
+            return 0;
+        return PopProgress(defeatElapsed, .08f + index * .055f, .25f);
+    }
+
     private static Vector2 RevealedJoint(BossPose pose, float time, int side, int index, float elapsed)
     {
         return Vector2.LerpUnclamped(pose.Center, ArmJoint(pose, time, side, index),
             ArmReveal(elapsed, side, index));
     }
 
-    public void Draw(float time, bool preview, float introElapsed = IntroDuration)
+    public void Draw(float time, bool preview, float introElapsed = IntroDuration, float defeatElapsed = -1)
     {
         Color previousColor = GUI.color;
         bool appearing = introElapsed < IntroDuration;
+        bool defeating = defeatElapsed >= 0;
         BossPose pose = PoseAt(time, preview || appearing);
         Vector2 center = pose.Center;
         float scale = pose.Scale;
         float pulse = Mathf.Pow(Mathf.Max(0, Mathf.Cos(time * 4 * Mathf.PI)), 8);
 
-        if (!preview && !appearing)
+        if (!preview && !appearing && !defeating)
             DrawAttackWarnings(time, pose);
 
         // Linked arms with rotating hollow joints and illuminated claw grips.
@@ -462,7 +497,7 @@ internal sealed class OrbitBreakBoss
             Vector2 previous = center;
             for (int i = 0; i < JointRadii.Length; i++)
             {
-                float reveal = ArmReveal(introElapsed, side, i);
+                float reveal = DefeatArmReveal(introElapsed, side, i, defeatElapsed);
                 if (reveal <= 0)
                     break;
                 Vector2 point = RevealedJoint(pose, time, side, i, introElapsed);
@@ -473,7 +508,7 @@ internal sealed class OrbitBreakBoss
 
             for (int i = 0; i < JointRadii.Length; i++)
             {
-                float reveal = ArmReveal(introElapsed, side, i);
+                float reveal = DefeatArmReveal(introElapsed, side, i, defeatElapsed);
                 if (reveal <= 0)
                     continue;
                 Vector2 point = RevealedJoint(pose, time, side, i, introElapsed);
@@ -484,7 +519,7 @@ internal sealed class OrbitBreakBoss
                 DrawShape(diamond, point, radius * .22f, Iris, pose.Angle);
             }
 
-            float handReveal = ArmReveal(introElapsed, side, 3);
+            float handReveal = DefeatArmReveal(introElapsed, side, 3, defeatElapsed);
             Vector2 hand = RevealedJoint(pose, time, side, 3, introElapsed);
             if (handReveal > 0)
             {
@@ -498,7 +533,7 @@ internal sealed class OrbitBreakBoss
                 }
             }
 
-            if (!preview && !appearing && fireTime >= 0)
+            if (!preview && !appearing && !defeating && fireTime >= 0)
             {
                 float charge = Mathf.Clamp01(1 - (fireTime - time) * 2);
                 DrawShape(ring, hand, 38 + charge * 8, new Color(1, .7f, .95f, .9f));
@@ -510,28 +545,42 @@ internal sealed class OrbitBreakBoss
         {
             for (int i = 0; i < 3; i++)
             {
-                float deployment = CannonDeployment(time, i);
+                float deployment = defeating ? DefeatCannonReveal(defeatElapsed, i) : CannonDeployment(time, i);
                 if (deployment > 0)
                     DrawCannon(time, pose, i, deployment);
             }
         }
 
-        // Hexagonal shell, suspended inner lens and three luminous panels.
-        DrawShape(disc, center, 63 * scale, Interior);
-        DrawShape(shell, center, 76 * scale, Violet, pose.Angle + 30);
-        DrawShape(shell, center, 67 * scale, Lavender, pose.Angle - time * 16);
-        DrawShape(diamond, center, (34 + pulse * 4) * scale, Joint, pose.Angle);
-        DrawShape(diamond, center, (21 + pulse * 3) * scale, Iris, pose.Angle);
-        DrawShape(diamond, center, 9 * scale, Interior, pose.Angle);
-        for (int i = 0; i < 3; i++)
+        if (!defeating || defeatElapsed < CoreBreakTime)
         {
-            float angle = (i * 120 - 90) * Mathf.Deg2Rad;
-            Vector2 point = pose.Point(new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 54);
-            DrawShape(diamond, point, (7 + pulse * 2) * scale, Lavender, pose.Angle + i * 120);
+            // Hexagonal shell, suspended inner lens and three luminous panels.
+            float coreScale = scale;
+            Color shellColor = Violet;
+            if (defeating)
+            {
+                float destabilise = Mathf.Clamp01(defeatElapsed / CoreBreakTime);
+                float flash = Mathf.Pow(Mathf.Max(0, Mathf.Sin(defeatElapsed * 20)), 6) * destabilise;
+                coreScale *= 1 + .09f * flash;
+                shellColor = Color.Lerp(Violet, Color.white, flash * .8f);
+            }
+            DrawShape(disc, center, 63 * coreScale, Interior);
+            DrawShape(shell, center, 76 * coreScale, shellColor, pose.Angle + 30);
+            DrawShape(shell, center, 67 * coreScale, Lavender, pose.Angle - time * 16);
+            DrawShape(diamond, center, (34 + pulse * 4) * coreScale, Joint, pose.Angle);
+            DrawShape(diamond, center, (21 + pulse * 3) * coreScale, Iris, pose.Angle);
+            DrawShape(diamond, center, 9 * coreScale, Interior, pose.Angle);
+            for (int i = 0; i < 3; i++)
+            {
+                float angle = (i * 120 - 90) * Mathf.Deg2Rad;
+                Vector2 point = pose.Point(new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 54);
+                DrawShape(diamond, point, (7 + pulse * 2) * coreScale, Lavender, pose.Angle + i * 120);
+            }
         }
 
         if (appearing)
             DrawIntroPulses(pose, introElapsed);
+        if (defeating)
+            DrawDefeatEffects(pose, time, defeatElapsed);
 
         foreach (Bullet bullet in bullets)
             DrawBulletTrail(bullet);
@@ -554,6 +603,56 @@ internal sealed class OrbitBreakBoss
             }
         }
         GUI.color = previousColor;
+    }
+
+    private void DrawDefeatEffects(BossPose pose, float combatTime, float elapsed)
+    {
+        DrawExplosion(pose.Center, elapsed, 36, 0, false);
+        for (int side = -1; side <= 1; side += 2)
+        {
+            for (int i = 0; i < JointRadii.Length; i++)
+            {
+                Vector2 point = ArmJoint(pose, combatTime, side, i);
+                DrawExplosion(point, elapsed - ArmBreakTime(side, i), JointRadii[i] * pose.Scale,
+                    9 + (side + 1) * 4 + i, false);
+            }
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            Vector2 point = pose.Point(CannonMount(combatTime, i));
+            DrawExplosion(point, elapsed - CannonBreakTime(i), 27, 24 + i, false);
+        }
+        DrawExplosion(pose.Center, elapsed - CoreBreakTime, 76, 43, true);
+    }
+
+    private void DrawExplosion(Vector2 center, float age, float radius, int seed, bool core)
+    {
+        float lifetime = core ? .95f : .63f;
+        if (age < 0 || age >= lifetime)
+            return;
+
+        float fade = 1 - age / lifetime;
+        float spread = 1 - Mathf.Exp(-4.2f * age);
+        float shockwave = radius * (.65f + (core ? 3.4f : 2.2f) * spread);
+        DrawShape(ring, center, shockwave, new Color(Iris.r, Iris.g, Iris.b, .77f * fade * fade));
+        DrawShape(ring, center, shockwave * .78f, new Color(Violet.r, Violet.g, Violet.b, .65f * fade));
+        float flash = Mathf.Clamp01(1 - age / (core ? .18f : .11f));
+        DrawShape(disc, center, radius * (1 + spread), new Color(1, 1, 1, .82f * flash));
+
+        int count = core ? 42 : 9;
+        for (int i = 0; i < count; i++)
+        {
+            float angle = (i * 137.508f + seed * 19) * Mathf.Deg2Rad;
+            Vector2 direction = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+            float velocity = (core ? 230 : 95) + (i * 73 + seed * 13) % (core ? 310 : 135);
+            float travel = radius * .2f + velocity * (1 - Mathf.Exp(-2.8f * age)) / 2.8f;
+            Vector2 point = center + direction * travel;
+            float size = (core ? 7 : 4) + (i * 17 + seed) % (core ? 11 : 7);
+            Color color = i % 5 == 0 ? Color.white : i % 3 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet;
+            color.a = fade * fade;
+            DrawShape(i % 3 == 0 ? disc : diamond, point, size * fade, color,
+                seed * 17 + i * 29 + age * (i % 2 == 0 ? 260 : -260));
+        }
     }
 
     private void DrawIntroPulses(BossPose pose, float elapsed)

@@ -25,6 +25,7 @@ public class OrbitBreakDemo : MonoBehaviour
     const int SampleRate = 24000;
     const int CombatDuration = 32;
     const float StageDuration = CombatDuration + OrbitBreakBoss.IntroDuration;
+    const float PlaybackDuration = StageDuration + OrbitBreakBoss.DefeatDuration;
     Vector2 pos;
     float time, dash, shield;
     float lastEchoTime;
@@ -36,6 +37,8 @@ public class OrbitBreakDemo : MonoBehaviour
     double titleStartDsp;
     float titleStartRealtime;
     float arrivalStart = -1;
+    bool victoryStarted;
+    float victoryElapsed;
     OrbitBreakBoss boss;
     OrbitBreakLaserEffects laserEffects;
     BeatRushScreenShake screenShake;
@@ -58,7 +61,7 @@ public class OrbitBreakDemo : MonoBehaviour
         music = gameObject.AddComponent<AudioSource>();
         const int rate = SampleRate;
         int introSamples = (int)(rate * OrbitBreakBoss.IntroDuration);
-        float[] data = new float[rate * (int)StageDuration];
+        float[] data = new float[rate * (int)PlaybackDuration];
         FillIntroMusic(data, rate);
         float[] roots = {55,41.203f,65.406f,49};
         int[] notes = {12,19,24,27,31,24,19,24};
@@ -76,6 +79,7 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
         MixCannonSounds(data, rate, introSamples);
+        MixDefeatMusic(data, rate, (int)(rate * StageDuration));
         stageClip = AudioClip.Create("Solar Tide",data.Length,1,rate,false);
         stageClip.SetData(data,0);
         float[] titleSamples = BeatRushTitle.CreateMusic(rate);
@@ -127,6 +131,38 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
     }
+    static void MixDefeatMusic(float[] data, int rate, int offset)
+    {
+        foreach(float hit in OrbitBreakBoss.DefeatImpactTimes)
+        {
+            bool core = hit == OrbitBreakBoss.CoreBreakTime;
+            int start = offset + Mathf.RoundToInt(hit * rate);
+            int duration = (int)(rate * (core ? .47f : .28f));
+            uint noiseState = unchecked(0x52a91d3fu + (uint)start);
+            for(int j=0; j<duration && start+j<data.Length; j++)
+            {
+                float t = (float)j / rate;
+                noiseState = unchecked(noiseState * 1664525u + 1013904223u);
+                float noise = (noiseState >> 8) / 8388608f - 1;
+                float bass = (core ? .64f : .36f) * Mathf.Sin(2 * Mathf.PI * (90 * t - 85 * t * t))
+                    * Mathf.Exp(-(core ? 10 : 20) * t);
+                float crack = (core ? .26f : .15f) * noise * Mathf.Exp(-23 * t);
+                float envelope = Mathf.Clamp01(j / 35f) * Mathf.Clamp01((duration - 1 - j) / 100f);
+                data[start+j] = Mathf.Clamp(data[start+j] + (bass + crack) * envelope, -.98f, .98f);
+            }
+        }
+
+        int clearStart = offset + Mathf.RoundToInt(OrbitBreakBoss.DefeatClearTime * rate);
+        for(int j=0; clearStart+j<data.Length; j++)
+        {
+            float t = (float)j / rate;
+            float chord = .14f * (Mathf.Sin(2 * Mathf.PI * 220 * t) + Mathf.Sin(2 * Mathf.PI * 277.18f * t)
+                + Mathf.Sin(2 * Mathf.PI * 329.63f * t) + Mathf.Sin(2 * Mathf.PI * 440 * t));
+            float envelope = Mathf.Clamp01(j / 100f) * Mathf.Exp(-3.5f * t)
+                * Mathf.Clamp01((data.Length - 1 - clearStart - j) / 300f);
+            data[clearStart+j] = Mathf.Clamp(data[clearStart+j] + chord * envelope, -.98f, .98f);
+        }
+    }
     void OnDestroy()
     {
         if(music) music.Stop();
@@ -146,6 +182,8 @@ public class OrbitBreakDemo : MonoBehaviour
         boss.Reset();
         pos = new Vector2(500,280);
         time = shield = beat = 0;
+        victoryStarted = false;
+        victoryElapsed = 0;
         dash = -1;
         hp = 3;
         paused = false;
@@ -205,13 +243,24 @@ public class OrbitBreakDemo : MonoBehaviour
         }
         if(mute) music.mute = !music.mute;
         if(ready){ if(retry) StartApproach(); return; }
-        if(!approaching && (hp==0 || time>=StageDuration)){ if(retry) Restart(); return; }
+        if(!approaching && hp==0){ if(retry) Restart(); return; }
+        if(victoryStarted && victoryElapsed>=OrbitBreakBoss.DefeatClearTime && retry)
+        {
+            Restart();
+            return;
+        }
         if(pause)
         {
             paused = !paused;
             if(paused) music.Pause(); else music.UnPause();
         }
         if(paused) return;
+        if(victoryStarted)
+        {
+            float victoryTarget = music.isPlaying ? music.timeSamples/(float)SampleRate : PlaybackDuration;
+            AdvanceVictory(victoryTarget - StageDuration);
+            return;
+        }
         Vector2 direction = move.normalized;
         if(boost && direction != Vector2.zero && time-dash>=.72f) dash=time;
         if(approaching)
@@ -219,7 +268,8 @@ public class OrbitBreakDemo : MonoBehaviour
             UpdateApproach(direction, Mathf.Min(Time.unscaledDeltaTime, .1f));
             return;
         }
-        float target = music.isPlaying ? music.timeSamples/(float)SampleRate : StageDuration;
+        float playbackTarget = music.isPlaying ? music.timeSamples/(float)SampleRate : PlaybackDuration;
+        float target = Mathf.Min(playbackTarget, StageDuration);
         while(time<target && hp>0)
         {
             float dt=Mathf.Min(.01f,target-time);
@@ -266,6 +316,35 @@ public class OrbitBreakDemo : MonoBehaviour
                     TakeDamage();
             }
             laserEffects.Step(time);
+        }
+        if(time>=StageDuration && hp>0)
+        {
+            BeginVictory();
+            AdvanceVictory(playbackTarget - StageDuration);
+        }
+    }
+    void BeginVictory()
+    {
+        victoryStarted = true;
+        victoryElapsed = 0;
+        beams.Clear();
+        dashEchoes.Clear();
+        boss.BeginDefeat();
+        laserEffects.Reset();
+        screenShake.Reset();
+        screenShake.Kick(StageDuration, 7f, .2f);
+    }
+    void AdvanceVictory(float elapsed)
+    {
+        float previous = victoryElapsed;
+        victoryElapsed = Mathf.Clamp(elapsed, previous, OrbitBreakBoss.DefeatDuration);
+        foreach(float hit in OrbitBreakBoss.DefeatImpactTimes)
+        {
+            if(previous < hit && victoryElapsed >= hit)
+            {
+                bool core = hit == OrbitBreakBoss.CoreBreakTime;
+                screenShake.Kick(StageDuration + hit, core ? 19f : 9f, core ? .38f : .21f);
+            }
         }
     }
     void UpdateApproach(Vector2 direction, float deltaTime)
@@ -390,8 +469,10 @@ public class OrbitBreakDemo : MonoBehaviour
         Color arenaBackground = new Color(.04f,.07f,.15f);
         Box(0,0,1000,560,arenaBackground);
         Matrix4x4 arenaMatrix = GUI.matrix;
-        Vector2 shake = paused || hp == 0 || time >= StageDuration
-            ? Vector2.zero : screenShake.Offset(time, time - OrbitBreakBoss.IntroDuration);
+        bool clearShown = victoryStarted && victoryElapsed >= OrbitBreakBoss.DefeatClearTime;
+        float visualTime = victoryStarted ? StageDuration + victoryElapsed : time;
+        Vector2 shake = paused || hp == 0 || clearShown
+            ? Vector2.zero : screenShake.Offset(visualTime, visualTime - OrbitBreakBoss.IntroDuration);
         GUI.matrix = arenaMatrix * Matrix4x4.Translate(shake);
         Box(-16,-16,1032,592,arenaBackground);
         var grid=new Color(.09f,.14f,.23f);
@@ -400,7 +481,8 @@ public class OrbitBreakDemo : MonoBehaviour
         DrawDashEchoes();
         foreach(var b in beams)
             laserEffects.DrawBeam(b.point, b.angle, b.fire, time);
-        boss.Draw(time - OrbitBreakBoss.IntroDuration, false, Mathf.Min(time, OrbitBreakBoss.IntroDuration));
+        boss.Draw(time - OrbitBreakBoss.IntroDuration, false, Mathf.Min(time, OrbitBreakBoss.IntroDuration),
+            victoryStarted ? victoryElapsed : -1);
         laserEffects.DrawFragments(time);
         DrawPlayer();
         GUI.matrix=arenaMatrix;
@@ -410,13 +492,17 @@ public class OrbitBreakDemo : MonoBehaviour
         GUI.Label(new Rect(115,20,860,30),"VIOLET WARDEN    /    120 BPM          WASD   MOVE       SPACE   DASH       P   PAUSE       M   MUTE");
         if(time < .3f)
             BeatRushApproach.DrawTransition(1 - time / .3f);
-        if(paused || hp==0 || time>=StageDuration)
+        if(clearShown && !paused)
+        {
+            DrawClearScreen();
+        }
+        else if(paused || hp==0)
         {
             const float panelY = 174;
             Box(190,panelY,620,212,new Color(.025f,.045f,.095f,.96f));
             GUI.color=Color.white;
             var style=new GUIStyle(GUI.skin.label){fontSize=36,alignment=TextAnchor.MiddleCenter};
-            string heading=paused?"PAUSED":hp==0?"SIGNAL LOST":"STAGE CLEAR";
+            string heading=paused?"PAUSED":"SIGNAL LOST";
             GUI.Label(new Rect(0,panelY+10,1000,90),heading,style);
             var hint=new GUIStyle(GUI.skin.label){fontSize=18,alignment=TextAnchor.MiddleCenter};
             GUI.Label(new Rect(0,panelY+116,1000,45),paused?"P  /  RESUME":"ENTER  /  RETRY",hint);
@@ -424,5 +510,25 @@ public class OrbitBreakDemo : MonoBehaviour
         GUI.EndGroup();
         GUI.matrix=old;
         GUI.color=color;
+    }
+
+    void DrawClearScreen()
+    {
+        float progress = Mathf.Clamp01((victoryElapsed - OrbitBreakBoss.DefeatClearTime) / .25f);
+        Color panel = new Color(.025f,.045f,.095f,.92f * progress);
+        Box(190,174,620,212,panel);
+        GUI.color = new Color(Mint.r, Mint.g, Mint.b, progress);
+        var heading = new GUIStyle(GUI.skin.label)
+        {
+            fontSize = 52 + Mathf.RoundToInt(10 * (1 - progress)),
+            fontStyle = FontStyle.Bold,
+            alignment = TextAnchor.MiddleCenter
+        };
+        GUI.Label(new Rect(0,190,1000,90),"STAGE CLEAR",heading);
+        GUI.color = new Color(1,1,1,progress);
+        var detail = new GUIStyle(GUI.skin.label){fontSize=20,alignment=TextAnchor.MiddleCenter};
+        GUI.Label(new Rect(0,278,1000,36),"HP  "+hp+" / 3",detail);
+        var hint = new GUIStyle(GUI.skin.label){fontSize=18,alignment=TextAnchor.MiddleCenter};
+        GUI.Label(new Rect(0,328,1000,40),"ENTER  /  RETRY",hint);
     }
 }
