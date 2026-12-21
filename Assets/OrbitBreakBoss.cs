@@ -12,13 +12,30 @@ internal sealed class OrbitBreakBoss
     private static readonly float[] JointRadii = { 19f, 25f, 19f, 31f };
     private static readonly float[] RushStarts = { 2.5f, 18.5f };
     private static readonly float[] CannonStarts = { 8f, 24f };
+    public const float IntroDuration = 2f;
     private const float RushDuration = 1.5f;
     private const float RushWarning = 1f;
     private const float RushRecovery = 1f;
     private const int RushBursts = 12;
     private const float CannonInterval = .5f;
+    private const int CannonShotsPerDirection = 3;
+    private const int CannonDirectionCount = 3;
+    private const int CannonVolleyCount = CannonShotsPerDirection * CannonDirectionCount;
+    private const float CannonGroupInterval = 2f;
+    private const float CannonTurnHold = .18f;
+    private const float CannonLastShotOffset =
+        (CannonDirectionCount - 1) * CannonGroupInterval + (CannonShotsPerDirection - 1) * CannonInterval;
+    private static readonly float[] CannonSweepOffsets = { 0, 15, -34 };
+    private const float CannonDeployTime = .3f;
+    private const float CannonRetractTime = .25f;
+    private const float CannonHoldAfterLastShot = .2f;
+    private const float CannonRecoilDuration = .18f;
     private const float HeavyRadius = 35f;
+    private const float HeavySpeed = 480f;
+    private const float RailTrailDuration = .56f;
+    private const float RailSegmentLength = 32f;
     private const float RushY = 278f;
+    public static readonly IReadOnlyList<float> CannonVolleyTimes = BuildCannonVolleyTimes();
 
     private struct Bullet
     {
@@ -63,6 +80,7 @@ internal sealed class OrbitBreakBoss
     private readonly Texture2D ring = CreateRadialTexture("Boss ring", 0, .72f);
     private readonly Texture2D diamond = CreateRadialTexture("Boss lens", 4, 0);
     private readonly Texture2D trail = CreateTrailTexture();
+    private readonly Texture2D railSegment = CreateRailSegmentTexture();
     private float fireTime = -1;
     private float previousTime;
     private Vector2 volleyTarget;
@@ -82,6 +100,23 @@ internal sealed class OrbitBreakBoss
         Object.Destroy(ring);
         Object.Destroy(diamond);
         Object.Destroy(trail);
+        Object.Destroy(railSegment);
+    }
+
+    private static float[] BuildCannonVolleyTimes()
+    {
+        var times = new float[CannonStarts.Length * CannonVolleyCount];
+        for (int attack = 0; attack < CannonStarts.Length; attack++)
+            for (int direction = 0; direction < CannonDirectionCount; direction++)
+                for (int shot = 0; shot < CannonShotsPerDirection; shot++)
+                    times[attack * CannonVolleyCount + direction * CannonShotsPerDirection + shot] =
+                        CannonStarts[attack] + direction * CannonGroupInterval + shot * CannonInterval;
+        return times;
+    }
+
+    private static float CannonRetractAt(float start)
+    {
+        return start + CannonLastShotOffset + CannonHoldAfterLastShot;
     }
 
     private static Vector2 HomeCenter(float time)
@@ -143,7 +178,7 @@ internal sealed class OrbitBreakBoss
                 return true;
 
         foreach (float start in CannonStarts)
-            if (time >= start - 1 && time < start + 3 * CannonInterval)
+            if (time >= start - 1 && time < CannonRetractAt(start) + CannonRetractTime)
                 return true;
 
         return false;
@@ -175,14 +210,11 @@ internal sealed class OrbitBreakBoss
             }
         }
 
-        foreach (float start in CannonStarts)
+        foreach (float shotTime in CannonVolleyTimes)
         {
-            for (int i = 0; i < 3; i++)
-            {
-                float shotTime = start + i * CannonInterval;
-                if (previousTime < shotTime && time >= shotTime)
-                    FireHeavyCannon(shotTime, i);
-            }
+            if (previousTime < shotTime && time >= shotTime)
+                for (int cannon = 0; cannon < 3; cannon++)
+                    FireHeavyCannon(shotTime, cannon);
         }
         previousTime = time;
 
@@ -217,6 +249,8 @@ internal sealed class OrbitBreakBoss
             bullet.Age += deltaTime;
             Vector2 p = bullet.Position;
             float margin = bullet.Radius + 30;
+            if (bullet.Heavy)
+                margin += bullet.Velocity.magnitude * RailTrailDuration;
             if (p.x < -margin || p.x > 1000 + margin || p.y < -margin || p.y > 560 + margin)
                 bullets.RemoveAt(i);
             else
@@ -244,30 +278,83 @@ internal sealed class OrbitBreakBoss
         }
     }
 
-    private static Vector2 CannonMount(int index)
+    private static float CannonAimOffset(float time)
     {
-        return new Vector2((index - 1) * 43, index == 1 ? 83 : 72);
+        foreach (float start in CannonStarts)
+        {
+            float elapsed = time - start;
+            if (elapsed < 0 || time >= CannonRetractAt(start) + CannonRetractTime)
+                continue;
+
+            if (elapsed < CannonLastShotOffset)
+            {
+                int direction = Mathf.Min(Mathf.FloorToInt(elapsed / CannonGroupInterval), CannonDirectionCount - 1);
+                float groupElapsed = elapsed - direction * CannonGroupInterval;
+                float turnStart = (CannonShotsPerDirection - 1) * CannonInterval + CannonTurnHold;
+                // Stay aimed in one direction for the full rhythmic three-shot group.
+                if (direction == CannonDirectionCount - 1 || groupElapsed <= turnStart)
+                    return CannonSweepOffsets[direction];
+
+                float turn = (groupElapsed - turnStart) / (CannonGroupInterval - turnStart);
+                return Mathf.SmoothStep(CannonSweepOffsets[direction], CannonSweepOffsets[direction + 1], turn);
+            }
+
+            float reset = (time - CannonRetractAt(start)) / CannonRetractTime;
+            return Mathf.SmoothStep(CannonSweepOffsets[CannonDirectionCount - 1], 0, reset);
+        }
+        return 0;
     }
 
-    private static float CannonAngle(int index)
+    private static Vector2 CannonMount(float time, int index)
     {
-        return 90 + (1 - index) * 16;
+        Vector2 local = new Vector2((index - 1) * 43, index == 1 ? 83 : 72);
+        float angle = CannonAimOffset(time) * Mathf.Deg2Rad;
+        float c = Mathf.Cos(angle);
+        float s = Mathf.Sin(angle);
+        return new Vector2(local.x * c - local.y * s, local.x * s + local.y * c);
     }
 
-    private static Vector2 CannonDirection(int index)
+    private static float CannonAngle(float time, int index)
     {
-        float angle = CannonAngle(index) * Mathf.Deg2Rad;
+        return 90 + (1 - index) * 16 + CannonAimOffset(time);
+    }
+
+    private static Vector2 CannonDirection(float time, int index)
+    {
+        float angle = CannonAngle(time, index) * Mathf.Deg2Rad;
         return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+    }
+
+    private static float CannonDeployment(float time, int index)
+    {
+        foreach (float start in CannonStarts)
+        {
+            float deployAt = start - 1 + index * .06f;
+            float retractAt = CannonRetractAt(start);
+            if (time < deployAt || time >= retractAt + CannonRetractTime)
+                continue;
+
+            if (time < retractAt)
+                return PopProgress(time, deployAt, CannonDeployTime);
+
+            return 1 - Mathf.SmoothStep(0, 1, (time - retractAt) / CannonRetractTime);
+        }
+        return 0;
+    }
+
+    private static Vector2 CannonLocalPosition(float time, int index, float deployment)
+    {
+        return CannonMount(time, index) * deployment - CannonDirection(time, index) * (12 * CannonRecoil(time));
     }
 
     private void FireHeavyCannon(float time, int index)
     {
         BossPose pose = PoseAt(time);
-        Vector2 direction = CannonDirection(index);
+        Vector2 direction = CannonDirection(time, index);
         bullets.Add(new Bullet
         {
-            Position = pose.Point(CannonMount(index) + direction * 26),
-            Velocity = pose.Direction(direction).normalized * 255,
+            Position = pose.Point(CannonMount(time, index) + direction * 26),
+            Velocity = pose.Direction(direction).normalized * HeavySpeed,
             Radius = HeavyRadius,
             Heavy = true
         });
@@ -275,6 +362,9 @@ internal sealed class OrbitBreakBoss
 
     public bool HitsPlayer(float time, Vector2 player)
     {
+        if (time < 0)
+            return false;
+
         BossPose pose = PoseAt(time);
         if (TouchesSquare(player, pose.Center, 55 * pose.Scale))
             return true;
@@ -289,8 +379,12 @@ internal sealed class OrbitBreakBoss
         }
 
         for (int i = 0; i < 3; i++)
-            if (TouchesSquare(player, pose.Point(CannonMount(i)), 20 * pose.Scale))
+        {
+            float deployment = CannonDeployment(time, i);
+            if (deployment > 0 && TouchesSquare(player,
+                pose.Point(CannonLocalPosition(time, i, deployment)), 20 * pose.Scale * deployment))
                 return true;
+        }
 
         foreach (Bullet bullet in bullets)
             if (TouchesSquare(player, bullet.Position, bullet.Radius))
@@ -307,54 +401,97 @@ internal sealed class OrbitBreakBoss
         return x * x + y * y <= radius * radius;
     }
 
-    public void Draw(float time, bool preview)
+    private static float PopProgress(float elapsed, float start, float duration)
+    {
+        float progress = Mathf.Clamp01((elapsed - start) / duration);
+        if (progress <= 0 || progress >= 1)
+            return progress;
+        float remaining = progress - 1;
+        return 1 + 2.35f * remaining * remaining * remaining + 1.35f * remaining * remaining;
+    }
+
+    private static float ArmReveal(float elapsed, int side, int index)
+    {
+        float start = (side < 0 ? .5f : 1f) + index * .035f;
+        return PopProgress(elapsed, start, .32f);
+    }
+
+    private static Vector2 RevealedJoint(BossPose pose, float time, int side, int index, float elapsed)
+    {
+        return Vector2.LerpUnclamped(pose.Center, ArmJoint(pose, time, side, index),
+            ArmReveal(elapsed, side, index));
+    }
+
+    public void Draw(float time, bool preview, float introElapsed = IntroDuration)
     {
         Color previousColor = GUI.color;
-        BossPose pose = PoseAt(time, preview);
+        bool appearing = introElapsed < IntroDuration;
+        BossPose pose = PoseAt(time, preview || appearing);
         Vector2 center = pose.Center;
         float scale = pose.Scale;
         float pulse = Mathf.Pow(Mathf.Max(0, Mathf.Cos(time * 4 * Mathf.PI)), 8);
 
-        if (!preview)
+        if (!preview && !appearing)
             DrawAttackWarnings(time, pose);
 
         // Linked arms with rotating hollow joints and illuminated claw grips.
         for (int side = -1; side <= 1; side += 2)
         {
+            // The arm grows out from the core, joint by joint, on its own beat.
             Vector2 previous = center;
             for (int i = 0; i < JointRadii.Length; i++)
             {
-                Vector2 point = ArmJoint(pose, time, side, i);
-                DrawLine(previous, point, 12 * scale, Joint);
-                DrawLine(previous, point, 3 * scale, Violet);
+                float reveal = ArmReveal(introElapsed, side, i);
+                if (reveal <= 0)
+                    break;
+                Vector2 point = RevealedJoint(pose, time, side, i, introElapsed);
+                DrawLine(previous, point, 12 * scale * Mathf.Min(reveal, 1), Joint);
+                DrawLine(previous, point, 3 * scale * Mathf.Min(reveal, 1), Violet);
                 previous = point;
             }
 
             for (int i = 0; i < JointRadii.Length; i++)
             {
-                Vector2 point = ArmJoint(pose, time, side, i);
-                float radius = JointRadii[i] * scale;
-                DrawShape(disc, point, radius - 2, Interior);
+                float reveal = ArmReveal(introElapsed, side, i);
+                if (reveal <= 0)
+                    continue;
+                Vector2 point = RevealedJoint(pose, time, side, i, introElapsed);
+                float radius = JointRadii[i] * scale * reveal;
+                DrawShape(disc, point, radius * .9f, Interior);
                 DrawShape(gear, point, radius, Violet, pose.Angle + side * time * (i + 1) * 25);
                 DrawShape(ring, point, radius * .44f, Lavender);
                 DrawShape(diamond, point, radius * .22f, Iris, pose.Angle);
             }
 
-            Vector2 hand = ArmJoint(pose, time, side, 3);
-            float open = 7 + pulse * 5;
-            for (int claw = -1; claw <= 1; claw += 2)
+            float handReveal = ArmReveal(introElapsed, side, 3);
+            Vector2 hand = RevealedJoint(pose, time, side, 3, introElapsed);
+            if (handReveal > 0)
             {
-                Vector2 knuckle = hand + pose.Direction(new Vector2(side * 22, claw * 20));
-                Vector2 tip = hand + pose.Direction(new Vector2(side * (40 + open), claw * (11 + open)));
-                DrawLine(hand, knuckle, 9 * scale, Violet);
-                DrawLine(knuckle, tip, 7 * scale, Lavender);
+                float open = 7 + pulse * 5;
+                for (int claw = -1; claw <= 1; claw += 2)
+                {
+                    Vector2 knuckle = hand + pose.Direction(new Vector2(side * 22, claw * 20)) * handReveal;
+                    Vector2 tip = hand + pose.Direction(new Vector2(side * (40 + open), claw * (11 + open))) * handReveal;
+                    DrawLine(hand, knuckle, 9 * scale * handReveal, Violet);
+                    DrawLine(knuckle, tip, 7 * scale * handReveal, Lavender);
+                }
             }
 
-            if (!preview && fireTime >= 0)
+            if (!preview && !appearing && fireTime >= 0)
             {
                 float charge = Mathf.Clamp01(1 - (fireTime - time) * 2);
                 DrawShape(ring, hand, 38 + charge * 8, new Color(1, .7f, .95f, .9f));
                 DrawLine(hand, volleyTarget, 2, new Color(.9f, .56f, 1, .2f + charge * .3f));
+            }
+        }
+
+        if (!preview && !appearing)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                float deployment = CannonDeployment(time, i);
+                if (deployment > 0)
+                    DrawCannon(time, pose, i, deployment);
             }
         }
 
@@ -372,8 +509,8 @@ internal sealed class OrbitBreakBoss
             DrawShape(diamond, point, (7 + pulse * 2) * scale, Lavender, pose.Angle + i * 120);
         }
 
-        for (int i = 0; i < 3; i++)
-            DrawCannon(time, pose, i, preview);
+        if (appearing)
+            DrawIntroPulses(pose, introElapsed);
 
         foreach (Bullet bullet in bullets)
             DrawBulletTrail(bullet);
@@ -384,9 +521,10 @@ internal sealed class OrbitBreakBoss
             {
                 DrawShape(disc, bullet.Position, bullet.Radius + 7, new Color(.73f, .28f, 1, .22f));
                 DrawShape(disc, bullet.Position, bullet.Radius, Violet);
-                DrawShape(ring, bullet.Position, bullet.Radius * .77f, Lavender);
-                DrawShape(disc, bullet.Position, bullet.Radius * .49f, Interior);
-                DrawShape(diamond, bullet.Position, bullet.Radius * .32f, Iris, time * 120);
+                DrawShape(ring, bullet.Position, bullet.Radius * .88f, Lavender);
+                Vector2 direction = bullet.Velocity.normalized;
+                DrawLine(bullet.Position - direction * 28, bullet.Position + direction * 28,
+                    bullet.Radius * 1.65f, Color.white, railSegment);
             }
             else
             {
@@ -397,38 +535,89 @@ internal sealed class OrbitBreakBoss
         GUI.color = previousColor;
     }
 
+    private void DrawIntroPulses(BossPose pose, float elapsed)
+    {
+        for (int side = -1; side <= 1; side += 2)
+        {
+            float start = side < 0 ? .5f : 1f;
+            float progress = (elapsed - start) / .35f;
+            if (progress >= 0 && progress < 1)
+            {
+                Vector2 point = pose.Point(new Vector2(side * 68, -8));
+                DrawShape(ring, point, Mathf.Lerp(14, 92, progress),
+                    new Color(Lavender.r, Lavender.g, Lavender.b, .65f * (1 - progress)));
+            }
+        }
+
+        float corePulse = (elapsed - 1.5f) / .4f;
+        if (corePulse >= 0 && corePulse < 1)
+            DrawShape(ring, pose.Center, Mathf.Lerp(68, 115, corePulse),
+                new Color(Iris.r, Iris.g, Iris.b, .65f * (1 - corePulse)));
+    }
+
     private void DrawBulletTrail(Bullet bullet)
     {
-        float duration = bullet.Heavy ? .46f : .21f;
-        float length = bullet.Velocity.magnitude * Mathf.Min(bullet.Age, duration);
+        if (bullet.Heavy)
+        {
+            DrawRailTrail(bullet);
+            return;
+        }
+
+        float length = bullet.Velocity.magnitude * Mathf.Min(bullet.Age, .21f);
         if (length < 1)
             return;
 
         Vector2 tail = bullet.Position - bullet.Velocity.normalized * length;
-        float width = bullet.Radius * (bullet.Heavy ? 2.2f : 1.8f);
+        float width = bullet.Radius * 1.8f;
         DrawLine(tail, bullet.Position, width, new Color(Violet.r, Violet.g, Violet.b, .55f), trail);
         Vector2 core = Vector2.Lerp(tail, bullet.Position, .18f);
         DrawLine(core, bullet.Position, width * .46f, new Color(Lavender.r, Lavender.g, Lavender.b, .9f), trail);
     }
 
-    private static float CannonCharge(float time, int index)
+    private void DrawRailTrail(Bullet bullet)
     {
-        foreach (float start in CannonStarts)
+        Vector2 direction = bullet.Velocity.normalized;
+        float speed = bullet.Velocity.magnitude;
+        float maxLength = speed * RailTrailDuration;
+        float headGap = bullet.Radius * .65f;
+        float length = Mathf.Min(maxLength, Mathf.Max(0, speed * bullet.Age - headGap));
+        if (length < 1)
+            return;
+
+        Vector2 near = bullet.Position - direction * headGap;
+        for (float offset = 0; offset < length; offset += RailSegmentLength)
         {
-            float remaining = start + index * CannonInterval - time;
-            if (remaining > 0 && remaining <= 1)
-                return 1 - remaining;
+            float segment = Mathf.Min(RailSegmentLength, length - offset);
+            Vector2 front = near - direction * offset;
+            Vector2 back = front - direction * segment;
+            float strength = Mathf.Clamp01(1 - offset / maxLength);
+            float width = bullet.Radius * Mathf.Lerp(1.2f, 2f, strength);
+            float opacity = (.2f + .7f * strength) * Mathf.Clamp01(segment / RailSegmentLength);
+            DrawLine(back, front, width, new Color(Violet.r, Violet.g, Violet.b, opacity), railSegment);
+            DrawLine(back, front, width * .28f,
+                new Color(Lavender.r, Lavender.g, Lavender.b, opacity * .75f), railSegment);
+        }
+    }
+
+    private static float CannonCharge(float time)
+    {
+        for (int i = 0; i < CannonVolleyTimes.Count; i++)
+        {
+            float duration = i % CannonVolleyCount == 0 ? 1 : CannonInterval;
+            float remaining = CannonVolleyTimes[i] - time;
+            if (remaining > 0 && remaining <= duration)
+                return 1 - remaining / duration;
         }
         return 0;
     }
 
-    private static float CannonRecoil(float time, int index)
+    private static float CannonRecoil(float time)
     {
-        foreach (float start in CannonStarts)
+        for (int i = CannonVolleyTimes.Count - 1; i >= 0; i--)
         {
-            float elapsed = time - (start + index * CannonInterval);
-            if (elapsed >= 0 && elapsed < .18f)
-                return 1 - elapsed / .18f;
+            float elapsed = time - CannonVolleyTimes[i];
+            if (elapsed >= 0)
+                return Mathf.Clamp01(1 - elapsed / CannonRecoilDuration);
         }
         return 0;
     }
@@ -454,12 +643,14 @@ internal sealed class OrbitBreakBoss
 
         for (int i = 0; i < 3; i++)
         {
-            float charge = CannonCharge(time, i);
-            if (charge <= 0)
+            float charge = CannonCharge(time);
+            float deployment = CannonDeployment(time, i);
+            if (charge <= 0 || deployment <= 0)
                 continue;
 
-            Vector2 direction = pose.Direction(CannonDirection(i)).normalized;
-            Vector2 muzzle = pose.Point(CannonMount(i) + CannonDirection(i) * 26);
+            Vector2 direction = pose.Direction(CannonDirection(time, i)).normalized;
+            Vector2 muzzle = pose.Point(CannonLocalPosition(time, i, deployment)
+                + CannonDirection(time, i) * (24 * deployment));
             float distance = (560 - muzzle.y) / Mathf.Max(.1f, direction.y);
             DrawLine(muzzle, muzzle + direction * distance, HeavyRadius * 2,
                 new Color(.73f, .28f, 1, .06f + .13f * charge));
@@ -467,16 +658,16 @@ internal sealed class OrbitBreakBoss
         }
     }
 
-    private void DrawCannon(float time, BossPose pose, int index, bool preview)
+    private void DrawCannon(float time, BossPose pose, int index, float reveal)
     {
-        float charge = preview ? 0 : CannonCharge(time, index);
-        float recoil = preview ? 0 : CannonRecoil(time, index);
-        Vector2 direction = CannonDirection(index);
-        Vector2 local = CannonMount(index) - direction * (12 * recoil);
+        float charge = CannonCharge(time);
+        float recoil = CannonRecoil(time);
+        Vector2 direction = CannonDirection(time, index);
+        Vector2 local = CannonLocalPosition(time, index, reveal);
         Vector2 center = pose.Point(local);
-        Vector2 muzzle = pose.Point(local + direction * 24);
-        float rotation = pose.Angle + CannonAngle(index) - 90;
-        float scale = pose.Scale;
+        Vector2 muzzle = pose.Point(local + direction * (24 * reveal));
+        float rotation = pose.Angle + CannonAngle(time, index) - 90;
+        float scale = pose.Scale * reveal;
         Color light = Color.Lerp(Lavender, Color.white, charge);
 
         DrawRectangle(center, 35 * scale, 48 * scale, Joint, rotation);
@@ -487,6 +678,13 @@ internal sealed class OrbitBreakBoss
         if (charge > 0 || recoil > 0)
             DrawShape(disc, muzzle, (10 + 15 * Mathf.Max(charge, recoil)) * scale,
                 new Color(.91f, .72f, 1, .55f + .35f * charge));
+        if (recoil > 0)
+        {
+            DrawShape(ring, muzzle, (28 + 28 * (1 - recoil)) * scale,
+                new Color(Iris.r, Iris.g, Iris.b, .8f * recoil));
+            DrawShape(disc, muzzle, 17 * recoil * scale,
+                new Color(1, 1, 1, .9f * recoil));
+        }
     }
 
     private static void DrawRectangle(Vector2 point, float width, float height, Color color, float rotation = 0)
@@ -546,6 +744,35 @@ internal sealed class OrbitBreakBoss
                 float feather = Mathf.Clamp01((taper - cross) * 3);
                 float opacity = Mathf.Pow(progress, 1.45f) * feather * feather;
                 pixels[y * width + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(opacity * 255));
+            }
+        }
+        texture.SetPixels32(pixels);
+        texture.Apply(false, true);
+        return texture;
+    }
+
+    private static Texture2D CreateRailSegmentTexture()
+    {
+        const int size = 64;
+        var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            name = "Energy rail chevron",
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+        {
+            float across = Mathf.Abs((y + .5f) / size * 2 - 1);
+            float point = 1 - across;
+            float rear = .02f + .18f * point;
+            float front = .8f + .18f * point;
+            for (int x = 0; x < size; x++)
+            {
+                float along = (x + .5f) / size;
+                float edge = Mathf.Min(Mathf.Min(along - rear, front - along), (.96f - across) * .5f);
+                byte alpha = (byte)Mathf.RoundToInt(Mathf.Clamp01(edge * size + .5f) * 255);
+                pixels[y * size + x] = new Color32(255, 255, 255, alpha);
             }
         }
         texture.SetPixels32(pixels);
