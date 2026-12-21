@@ -32,11 +32,14 @@ public class OrbitBreakDemo : MonoBehaviour
     AudioSource music;
     AudioClip stageClip, titleClip;
     BeatRushTitle title;
+    BeatRushApproach approach;
     double titleStartDsp;
     float titleStartRealtime;
+    float arrivalStart = -1;
     OrbitBreakBoss boss;
     OrbitBreakLaserEffects laserEffects;
-    bool paused, ready;
+    BeatRushScreenShake screenShake;
+    bool paused, ready, approaching;
     static readonly Color Mint = new Color(.55f,1,.8f);
     static readonly float[] BeamAngles = { 0, 90, 37, -37 };
 
@@ -44,7 +47,9 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         boss = new OrbitBreakBoss();
         title = new BeatRushTitle();
+        approach = new BeatRushApproach();
         laserEffects = new OrbitBreakLaserEffects();
+        screenShake = new BeatRushScreenShake();
         foreach(float angle in BeamAngles)
         {
             laserEffects.Prepare(angle);
@@ -135,6 +140,7 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         beams.Clear();
         laserEffects.Reset();
+        screenShake.Reset();
         dashEchoes.Clear();
         lastEchoTime = float.NegativeInfinity;
         boss.Reset();
@@ -148,10 +154,25 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         ResetRound();
         ready = false;
+        approaching = false;
+        arrivalStart = -1;
+        pos = BeatRushApproach.ArenaEntrance;
         music.Stop();
         music.loop = false;
+        music.volume = 1;
         music.clip = stageClip;
         music.Play();
+    }
+    void StartApproach()
+    {
+        ResetRound();
+        ready = false;
+        approaching = true;
+        arrivalStart = -1;
+        pos = BeatRushApproach.StartPosition;
+        // Keep the title rhythm underneath the short approach, then transition
+        // to the boss's music as the player enters the arena.
+        music.volume = .65f;
     }
     float TitleElapsed()
     {
@@ -162,7 +183,7 @@ public class OrbitBreakDemo : MonoBehaviour
     }
     void Update()
     {
-        if(boss == null || laserEffects == null || title == null) return;
+        if(boss == null || laserEffects == null || screenShake == null || title == null || approach == null) return;
 #if ENABLE_INPUT_SYSTEM
         var k = Keyboard.current;
         if(k==null) return;
@@ -183,8 +204,8 @@ public class OrbitBreakDemo : MonoBehaviour
             boost = retry = pause = mute = false;
         }
         if(mute) music.mute = !music.mute;
-        if(ready){ if(retry) Restart(); return; }
-        if(hp==0 || time>=StageDuration){ if(retry) Restart(); return; }
+        if(ready){ if(retry) StartApproach(); return; }
+        if(!approaching && (hp==0 || time>=StageDuration)){ if(retry) Restart(); return; }
         if(pause)
         {
             paused = !paused;
@@ -193,17 +214,18 @@ public class OrbitBreakDemo : MonoBehaviour
         if(paused) return;
         Vector2 direction = move.normalized;
         if(boost && direction != Vector2.zero && time-dash>=.72f) dash=time;
+        if(approaching)
+        {
+            UpdateApproach(direction, Mathf.Min(Time.unscaledDeltaTime, .1f));
+            return;
+        }
         float target = music.isPlaying ? music.timeSamples/(float)SampleRate : StageDuration;
         while(time<target && hp>0)
         {
             float dt=Mathf.Min(.01f,target-time);
             time+=dt;
             bool fast=time-dash<.15f;
-            Vector2 previousPos = pos;
-            pos+=direction*(fast?1050:295)*dt;
-            pos.x=Mathf.Clamp(pos.x,12,988);
-            pos.y=Mathf.Clamp(pos.y,12,548);
-            UpdateDashEchoes(previousPos, fast);
+            MovePlayer(direction, fast, dt, 12, 988, 12, 548);
 
             // The intro is safe, but the player can still move and dash.
             float combatTime = time - OrbitBreakBoss.IntroDuration;
@@ -224,7 +246,7 @@ public class OrbitBreakDemo : MonoBehaviour
                         QueueBeam(pos, angle + 90, fire);
                 }
             }
-            boss.Step(combatTime, dt);
+            boss.Step(combatTime, dt, laserEffects, screenShake);
             if(!fast && time>=shield && boss.HitsPlayer(combatTime, pos))
                 TakeDamage();
             for(int i=beams.Count-1;i>=0;i--)
@@ -233,6 +255,7 @@ public class OrbitBreakDemo : MonoBehaviour
                 if(time>=b.fire && !b.fired)
                 {
                     laserEffects.EmitFragments(b.point, b.angle, b.fire);
+                    screenShake.Kick(b.fire, 7f, .19f);
                     b.fired = true;
                     beams[i] = b;
                 }
@@ -244,6 +267,40 @@ public class OrbitBreakDemo : MonoBehaviour
             }
             laserEffects.Step(time);
         }
+    }
+    void UpdateApproach(Vector2 direction, float deltaTime)
+    {
+        float target = time + deltaTime;
+        while(time < target)
+        {
+            float dt = Mathf.Min(.01f, target - time);
+            time += dt;
+            if(arrivalStart >= 0)
+            {
+                UpdateDashEchoes(pos, false);
+                if(time - arrivalStart >= BeatRushApproach.ArrivalDuration)
+                {
+                    Restart();
+                    return;
+                }
+                continue;
+            }
+
+            bool fast = time - dash < .15f;
+            MovePlayer(direction, fast, dt, BeatRushApproach.Left + 12, BeatRushApproach.Right - 12,
+                BeatRushApproach.ExitY, BeatRushApproach.RouteHeight - 12);
+            if(BeatRushApproach.HasReachedGate(pos))
+                arrivalStart = time;
+        }
+    }
+
+    void MovePlayer(Vector2 direction, bool fast, float dt, float left, float right, float top, float bottom)
+    {
+        Vector2 previousPos = pos;
+        pos += direction * (fast ? 1050 : 295) * dt;
+        pos.x = Mathf.Clamp(pos.x, left, right);
+        pos.y = Mathf.Clamp(pos.y, top, bottom);
+        UpdateDashEchoes(previousPos, fast);
     }
     void QueueBeam(Vector2 point, float angle, float fire)
     {
@@ -272,7 +329,7 @@ public class OrbitBreakDemo : MonoBehaviour
         GUI.color=color;
         GUI.DrawTexture(new Rect(x,y,w,h),Texture2D.whiteTexture);
     }
-    void DrawDashEchoes()
+    void DrawDashEchoes(float cameraY = 0)
     {
         foreach(DashEcho echo in dashEchoes)
         {
@@ -281,13 +338,20 @@ public class OrbitBreakDemo : MonoBehaviour
             float squareSize = Mathf.Lerp(4, 18, fade);
             Color glow = new Color(Mint.r, Mint.g, Mint.b, .14f * fade);
             Color afterimage = new Color(Mint.r, Mint.g, Mint.b, .65f * fade * fade);
-            Box(echo.position.x - glowSize / 2, echo.position.y - glowSize / 2, glowSize, glowSize, glow);
-            Box(echo.position.x - squareSize / 2, echo.position.y - squareSize / 2, squareSize, squareSize, afterimage);
+            float y = echo.position.y - cameraY;
+            Box(echo.position.x - glowSize / 2, y - glowSize / 2, glowSize, glowSize, glow);
+            Box(echo.position.x - squareSize / 2, y - squareSize / 2, squareSize, squareSize, afterimage);
         }
+    }
+    void DrawPlayer(float cameraY = 0)
+    {
+        float y = pos.y - cameraY;
+        Box(pos.x-9,y-9,18,18,time<shield?Color.white:Mint);
+        if(time-dash>=.72f) Box(pos.x-4,y-4,8,8,new Color(.09f,.14f,.23f));
     }
     void OnGUI()
     {
-        if(boss == null || laserEffects == null || title == null || Event.current.type!=EventType.Repaint) return;
+        if(boss == null || laserEffects == null || screenShake == null || title == null || approach == null || Event.current.type!=EventType.Repaint) return;
         var old=GUI.matrix;
         var color=GUI.color;
         GUI.depth=-100;
@@ -303,20 +367,49 @@ public class OrbitBreakDemo : MonoBehaviour
             GUI.color=color;
             return;
         }
-        Box(0,0,1000,560,new Color(.04f,.07f,.15f));
+        if(approaching)
+        {
+            float camera = BeatRushApproach.CameraY(pos.y);
+            approach.Draw(pos, music.timeSamples / (float)SampleRate, arrivalStart >= 0);
+            DrawDashEchoes(camera);
+            DrawPlayer(camera);
+            if(arrivalStart >= 0)
+                BeatRushApproach.DrawTransition((time - arrivalStart) / BeatRushApproach.ArrivalDuration);
+            if(paused)
+            {
+                Box(320,230,360,100,new Color(.025f,.045f,.095f,.95f));
+                GUI.color=Color.white;
+                var pauseStyle=new GUIStyle(GUI.skin.label){fontSize=25,alignment=TextAnchor.MiddleCenter};
+                GUI.Label(new Rect(320,230,360,100),"PAUSED   /   P",pauseStyle);
+            }
+            GUI.EndGroup();
+            GUI.matrix=old;
+            GUI.color=color;
+            return;
+        }
+        Color arenaBackground = new Color(.04f,.07f,.15f);
+        Box(0,0,1000,560,arenaBackground);
+        Matrix4x4 arenaMatrix = GUI.matrix;
+        Vector2 shake = paused || hp == 0 || time >= StageDuration
+            ? Vector2.zero : screenShake.Offset(time, time - OrbitBreakBoss.IntroDuration);
+        GUI.matrix = arenaMatrix * Matrix4x4.Translate(shake);
+        Box(-16,-16,1032,592,arenaBackground);
         var grid=new Color(.09f,.14f,.23f);
-        for(int i=0;i<1000;i+=40){ Box(i,0,1,560,grid); Box(0,i,1000,1,grid); }
+        for(int i=-40;i<=1040;i+=40) Box(i,-16,1,592,grid);
+        for(int i=-40;i<=600;i+=40) Box(-16,i,1032,1,grid);
         DrawDashEchoes();
         foreach(var b in beams)
             laserEffects.DrawBeam(b.point, b.angle, b.fire, time);
-        laserEffects.DrawFragments(time);
         boss.Draw(time - OrbitBreakBoss.IntroDuration, false, Mathf.Min(time, OrbitBreakBoss.IntroDuration));
-        Box(pos.x-9,pos.y-9,18,18,time<shield?Color.white:Mint);
-        if(time-dash>=.72f) Box(pos.x-4,pos.y-4,8,8,grid);
+        laserEffects.DrawFragments(time);
+        DrawPlayer();
+        GUI.matrix=arenaMatrix;
         for(int i=0;i<hp;i++) Box(24+22*i,24,15,15,Mint);
         Box(0,554,time*1000/StageDuration,6,Mint);
         GUI.color=Color.white;
         GUI.Label(new Rect(115,20,860,30),"VIOLET WARDEN    /    120 BPM          WASD   MOVE       SPACE   DASH       P   PAUSE       M   MUTE");
+        if(time < .3f)
+            BeatRushApproach.DrawTransition(1 - time / .3f);
         if(paused || hp==0 || time>=StageDuration)
         {
             const float panelY = 174;

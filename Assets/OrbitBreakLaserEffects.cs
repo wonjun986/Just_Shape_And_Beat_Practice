@@ -104,19 +104,47 @@ internal sealed class OrbitBreakLaserEffects
                 float progress = Mathf.Clamp01((i + .5f + Range(-.3f, .3f)) / count);
                 float along = Mathf.Lerp(span.x, span.y, progress);
                 Vector2 point = center + axis * along + normal * side * Range(27, 35);
-                fragments.Add(new Fragment
-                {
-                    Position = point,
-                    Velocity = normal * side * Range(115, 265) + axis * Range(-70, 70),
-                    Born = time,
-                    Lifetime = Range(.28f, .48f),
-                    Size = Range(4, 11),
-                    Rotation = Range(0, 180),
-                    Spin = Range(-480, 480),
-                    Color = i % 4 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet
-                });
+                AddFragment(point, normal * side * Range(115, 265) + axis * Range(-70, 70), time,
+                    i % 4 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet);
             }
         }
+    }
+
+    public void EmitRailFragments(Vector2 center, Vector2 direction, float radius, float time, bool launch)
+    {
+        // Skip particles when the rail is well beyond the visible arena.
+        float margin = radius + 18;
+        if (center.x < -margin || center.x > ArenaWidth + margin ||
+            center.y < -margin || center.y > ArenaHeight + margin)
+            return;
+
+        Vector2 axis = direction.normalized;
+        Vector2 normal = new Vector2(-axis.y, axis.x);
+        int count = launch ? 3 : 1;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Vector2 point = center + normal * side * radius * Range(.86f, 1.04f) + axis * Range(-8, 8);
+                Vector2 velocity = normal * side * Range(130, 285) + axis * Range(-55, 75);
+                AddFragment(point, velocity, time, i % 3 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet);
+            }
+        }
+    }
+
+    private void AddFragment(Vector2 point, Vector2 velocity, float time, Color color)
+    {
+        fragments.Add(new Fragment
+        {
+            Position = point,
+            Velocity = velocity,
+            Born = time,
+            Lifetime = Range(.28f, .48f),
+            Size = Range(4, 11),
+            Rotation = Range(0, 180),
+            Spin = Range(-480, 480),
+            Color = color
+        });
     }
 
     private float Range(float min, float max)

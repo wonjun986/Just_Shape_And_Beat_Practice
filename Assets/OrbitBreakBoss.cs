@@ -34,6 +34,7 @@ internal sealed class OrbitBreakBoss
     private const float HeavySpeed = 480f;
     private const float RailTrailDuration = .56f;
     private const float RailSegmentLength = 32f;
+    private const float RailFragmentInterval = 38f;
     private const float RushY = 278f;
     public static readonly IReadOnlyList<float> CannonVolleyTimes = BuildCannonVolleyTimes();
 
@@ -44,6 +45,7 @@ internal sealed class OrbitBreakBoss
         public float Radius;
         public bool Heavy;
         public float Age;
+        public float NextFragmentDistance;
     }
 
     private readonly struct BossPose
@@ -197,11 +199,13 @@ internal sealed class OrbitBreakBoss
         fireTime = scheduledTime;
     }
 
-    public void Step(float time, float deltaTime)
+    public void Step(float time, float deltaTime, OrbitBreakLaserEffects effects = null, BeatRushScreenShake shake = null)
     {
         // Each burst is tied to a fixed musical time, even during a slow frame.
         foreach (float start in RushStarts)
         {
+            if (previousTime < start && time >= start)
+                shake?.Kick(start + IntroDuration, 5f, .18f);
             for (int i = 0; i < RushBursts; i++)
             {
                 float burstTime = start + (i + .5f) * RushDuration / RushBursts;
@@ -213,8 +217,11 @@ internal sealed class OrbitBreakBoss
         foreach (float shotTime in CannonVolleyTimes)
         {
             if (previousTime < shotTime && time >= shotTime)
+            {
+                shake?.Kick(shotTime + IntroDuration, 10.5f, .23f);
                 for (int cannon = 0; cannon < 3; cannon++)
                     FireHeavyCannon(shotTime, cannon);
+            }
         }
         previousTime = time;
 
@@ -247,6 +254,8 @@ internal sealed class OrbitBreakBoss
             Bullet bullet = bullets[i];
             bullet.Position += bullet.Velocity * deltaTime;
             bullet.Age += deltaTime;
+            if (bullet.Heavy && effects != null)
+                EmitRailFragments(ref bullet, effects, time + IntroDuration);
             Vector2 p = bullet.Position;
             float margin = bullet.Radius + 30;
             if (bullet.Heavy)
@@ -255,6 +264,18 @@ internal sealed class OrbitBreakBoss
                 bullets.RemoveAt(i);
             else
                 bullets[i] = bullet;
+        }
+    }
+
+    private static void EmitRailFragments(ref Bullet bullet, OrbitBreakLaserEffects effects, float time)
+    {
+        float travelled = bullet.Velocity.magnitude * bullet.Age;
+        Vector2 direction = bullet.Velocity.normalized;
+        while (bullet.NextFragmentDistance <= travelled)
+        {
+            Vector2 point = bullet.Position - direction * (travelled - bullet.NextFragmentDistance);
+            effects.EmitRailFragments(point, direction, bullet.Radius, time, bullet.NextFragmentDistance == 0);
+            bullet.NextFragmentDistance += RailFragmentInterval;
         }
     }
 
