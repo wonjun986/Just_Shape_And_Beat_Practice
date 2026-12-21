@@ -10,7 +10,7 @@ public class OrbitBreakDemo : MonoBehaviour
     public static void Launch()
     {
         if (!Object.FindAnyObjectByType<OrbitBreakDemo>())
-            new GameObject("Orbit Break").AddComponent<OrbitBreakDemo>();
+            new GameObject("Beat Rush").AddComponent<OrbitBreakDemo>();
     }
     struct Beam { public Vector2 point; public float angle, fire; public bool fired; }
     struct DashEcho
@@ -30,6 +30,10 @@ public class OrbitBreakDemo : MonoBehaviour
     float lastEchoTime;
     int hp, beat;
     AudioSource music;
+    AudioClip stageClip, titleClip;
+    BeatRushTitle title;
+    double titleStartDsp;
+    float titleStartRealtime;
     OrbitBreakBoss boss;
     OrbitBreakLaserEffects laserEffects;
     bool paused, ready;
@@ -39,6 +43,7 @@ public class OrbitBreakDemo : MonoBehaviour
     void Awake()
     {
         boss = new OrbitBreakBoss();
+        title = new BeatRushTitle();
         laserEffects = new OrbitBreakLaserEffects();
         foreach(float angle in BeamAngles)
         {
@@ -66,10 +71,18 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
         MixCannonSounds(data, rate, introSamples);
-        music.clip = AudioClip.Create("Solar Tide",data.Length,1,rate,false);
-        music.clip.SetData(data,0);
+        stageClip = AudioClip.Create("Solar Tide",data.Length,1,rate,false);
+        stageClip.SetData(data,0);
+        float[] titleSamples = BeatRushTitle.CreateMusic(rate);
+        titleClip = AudioClip.Create("Beat Rush - Title", titleSamples.Length, 1, rate, false);
+        titleClip.SetData(titleSamples,0);
         ResetRound();
         ready = true;
+        music.clip = titleClip;
+        music.loop = true;
+        titleStartDsp = AudioSettings.dspTime + .05;
+        titleStartRealtime = Time.unscaledTime + .05f;
+        music.PlayScheduled(titleStartDsp);
     }
     static void FillIntroMusic(float[] data, int rate)
     {
@@ -111,7 +124,10 @@ public class OrbitBreakDemo : MonoBehaviour
     }
     void OnDestroy()
     {
-        if(music && music.clip) Destroy(music.clip);
+        if(music) music.Stop();
+        if(stageClip) Destroy(stageClip);
+        if(titleClip) Destroy(titleClip);
+        title?.Dispose();
         boss?.Dispose();
         laserEffects?.Dispose();
     }
@@ -132,11 +148,21 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         ResetRound();
         ready = false;
+        music.Stop();
+        music.loop = false;
+        music.clip = stageClip;
         music.Play();
+    }
+    float TitleElapsed()
+    {
+        float elapsed = music.isPlaying
+            ? (float)(AudioSettings.dspTime - titleStartDsp)
+            : Time.unscaledTime - titleStartRealtime;
+        return Mathf.Max(0, elapsed);
     }
     void Update()
     {
-        if(boss == null || laserEffects == null) return;
+        if(boss == null || laserEffects == null || title == null) return;
 #if ENABLE_INPUT_SYSTEM
         var k = Keyboard.current;
         if(k==null) return;
@@ -261,7 +287,7 @@ public class OrbitBreakDemo : MonoBehaviour
     }
     void OnGUI()
     {
-        if(boss == null || laserEffects == null || Event.current.type!=EventType.Repaint) return;
+        if(boss == null || laserEffects == null || title == null || Event.current.type!=EventType.Repaint) return;
         var old=GUI.matrix;
         var color=GUI.color;
         GUI.depth=-100;
@@ -269,6 +295,14 @@ public class OrbitBreakDemo : MonoBehaviour
         Box(0,0,Screen.width,Screen.height,new Color(.025f,.04f,.09f));
         GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1000*scale)/2,(Screen.height-560*scale)/2,0),Quaternion.identity,Vector3.one*scale);
         GUI.BeginGroup(new Rect(0,0,1000,560));
+        if(ready)
+        {
+            title.Draw(TitleElapsed());
+            GUI.EndGroup();
+            GUI.matrix=old;
+            GUI.color=color;
+            return;
+        }
         Box(0,0,1000,560,new Color(.04f,.07f,.15f));
         var grid=new Color(.09f,.14f,.23f);
         for(int i=0;i<1000;i+=40){ Box(i,0,1,560,grid); Box(0,i,1000,1,grid); }
@@ -276,24 +310,23 @@ public class OrbitBreakDemo : MonoBehaviour
         foreach(var b in beams)
             laserEffects.DrawBeam(b.point, b.angle, b.fire, time);
         laserEffects.DrawFragments(time);
-        boss.Draw(ready ? Time.unscaledTime : time - OrbitBreakBoss.IntroDuration,
-            ready, ready ? 0 : Mathf.Min(time, OrbitBreakBoss.IntroDuration));
+        boss.Draw(time - OrbitBreakBoss.IntroDuration, false, Mathf.Min(time, OrbitBreakBoss.IntroDuration));
         Box(pos.x-9,pos.y-9,18,18,time<shield?Color.white:Mint);
         if(time-dash>=.72f) Box(pos.x-4,pos.y-4,8,8,grid);
         for(int i=0;i<hp;i++) Box(24+22*i,24,15,15,Mint);
         Box(0,554,time*1000/StageDuration,6,Mint);
         GUI.color=Color.white;
         GUI.Label(new Rect(115,20,860,30),"VIOLET WARDEN    /    120 BPM          WASD   MOVE       SPACE   DASH       P   PAUSE       M   MUTE");
-        if(ready || paused || hp==0 || time>=StageDuration)
+        if(paused || hp==0 || time>=StageDuration)
         {
-            float panelY = ready ? 315 : 174;
-            Box(190,panelY,620,ready?155:212,new Color(.025f,.045f,.095f,.96f));
+            const float panelY = 174;
+            Box(190,panelY,620,212,new Color(.025f,.045f,.095f,.96f));
             GUI.color=Color.white;
             var style=new GUIStyle(GUI.skin.label){fontSize=36,alignment=TextAnchor.MiddleCenter};
-            string title=ready?"ORBIT BREAK":paused?"PAUSED":hp==0?"SIGNAL LOST":"STAGE CLEAR";
-            GUI.Label(new Rect(0,panelY+10,1000,90),title,style);
+            string heading=paused?"PAUSED":hp==0?"SIGNAL LOST":"STAGE CLEAR";
+            GUI.Label(new Rect(0,panelY+10,1000,90),heading,style);
             var hint=new GUIStyle(GUI.skin.label){fontSize=18,alignment=TextAnchor.MiddleCenter};
-            GUI.Label(new Rect(0,panelY+(ready?95:116),1000,45),ready?"VIOLET WARDEN  /  ENTER TO START":paused?"P  /  RESUME":"ENTER  /  RETRY",hint);
+            GUI.Label(new Rect(0,panelY+116,1000,45),paused?"P  /  RESUME":"ENTER  /  RETRY",hint);
         }
         GUI.EndGroup();
         GUI.matrix=old;
