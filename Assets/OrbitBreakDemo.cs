@@ -293,7 +293,7 @@ public class OrbitBreakDemo : MonoBehaviour
             boost = retry = pause = mute = false;
         }
         if(mute) music.mute = !music.mute;
-        if(ready){ if(retry) StartApproach(); return; }
+        if(ready){ if(retry && BeatRushTitle.CanStart(TitleElapsed())) StartApproach(); return; }
         if(!approaching && hp==0){ if(retry) Restart(); return; }
         if(victoryStarted && victoryElapsed>=OrbitBreakBoss.DefeatClearTime && retry)
         {
@@ -578,7 +578,7 @@ public class OrbitBreakDemo : MonoBehaviour
         var color=GUI.color;
         GUI.depth=-100;
         float scale=Mathf.Min(Screen.width/1000f,Screen.height/560f);
-        Box(0,0,Screen.width,Screen.height,new Color(.025f,.04f,.09f));
+        Box(0,0,Screen.width,Screen.height,Color.black);
         GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1000*scale)/2,(Screen.height-560*scale)/2,0),Quaternion.identity,Vector3.one*scale);
         GUI.BeginGroup(new Rect(0,0,1000,560));
         if(ready)
@@ -609,7 +609,7 @@ public class OrbitBreakDemo : MonoBehaviour
             GUI.color=color;
             return;
         }
-        Color arenaBackground = new Color(.04f,.07f,.15f);
+        Color arenaBackground = Color.black;
         Box(0,0,1000,560,arenaBackground);
         Matrix4x4 arenaMatrix = GUI.matrix;
         bool clearShown = victoryStarted && victoryElapsed >= OrbitBreakBoss.DefeatClearTime;
@@ -618,9 +618,6 @@ public class OrbitBreakDemo : MonoBehaviour
             ? Vector2.zero : screenShake.Offset(visualTime, visualTime - OrbitBreakBoss.IntroDuration);
         GUI.matrix = arenaMatrix * Matrix4x4.Translate(shake);
         Box(-16,-16,1032,592,arenaBackground);
-        var grid=new Color(.09f,.14f,.23f);
-        for(int i=-40;i<=1040;i+=40) Box(i,-16,1,592,grid);
-        for(int i=-40;i<=600;i+=40) Box(-16,i,1032,1,grid);
         DrawDashEchoes();
         foreach(var b in beams)
             laserEffects.DrawBeam(b.point, b.angle, b.fire, time);

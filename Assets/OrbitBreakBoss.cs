@@ -112,20 +112,21 @@ internal sealed class OrbitBreakBoss
     private float previousTime;
     private Vector2 volleyTarget;
     private readonly Vector2[] cannonStops = new Vector2[CannonStarts.Length * CannonDirectionCount];
+    private readonly Vector2[] cannonRouteCorners = new Vector2[CannonStarts.Length * CannonDirectionCount];
+    private readonly bool[] cannonRoutesPlanned = new bool[CannonStarts.Length * CannonDirectionCount];
     private readonly float[] cannonAimAngles = new float[CannonStarts.Length * CannonDirectionCount];
-    private readonly System.Random movementRandom = new System.Random();
 
     public void Reset()
     {
         bullets.Clear();
         fireTime = -1;
         previousTime = 0;
-        bool bottom = movementRandom.Next(2) == 0;
         for (int i = 0; i < cannonStops.Length; i++)
         {
-            cannonStops[i] = new Vector2(movementRandom.Next(2) == 0 ? 200 : 800, bottom ? 425 : 135);
-            cannonAimAngles[i] = bottom ? 180 : 0;
-            bottom = !bottom;
+            cannonStops[i] = new Vector2(200, 135);
+            cannonRouteCorners[i] = Vector2.zero;
+            cannonRoutesPlanned[i] = false;
+            cannonAimAngles[i] = 0;
         }
     }
 
@@ -215,7 +216,7 @@ internal sealed class OrbitBreakBoss
                 return Vector2.Lerp(cannonStops[first + CannonDirectionCount - 1], HomeCenter(time),
                     Mathf.SmoothStep(0, 1, (time - retractEnd) / CannonRecoveryTime));
             if (time < start)
-                return Vector2.Lerp(HomeCenter(start - 1), cannonStops[first],
+                return FollowCannonRoute(HomeCenter(start - 1), cannonStops[first], cannonRouteCorners[first],
                     Mathf.SmoothStep(0, 1, (time - start + 1) / (1 - CannonAimLockTime)));
 
             int group = Mathf.Min((int)((time - start) / CannonGroupInterval), CannonDirectionCount - 1);
@@ -224,9 +225,33 @@ internal sealed class OrbitBreakBoss
             float turnStart = (CannonShotsPerDirection - 1) * CannonInterval + CannonTurnHold;
             float progress = (time - start - group * CannonGroupInterval - turnStart)
                 / (CannonGroupInterval - CannonAimLockTime - turnStart);
-            return Vector2.Lerp(current, cannonStops[first + group + 1], Mathf.SmoothStep(0, 1, progress));
+            return FollowCannonRoute(current, cannonStops[first + group + 1], cannonRouteCorners[first + group + 1],
+                Mathf.SmoothStep(0, 1, progress));
         }
         return HomeCenter(time);
+    }
+
+    private static Vector2 FollowCannonRoute(Vector2 from, Vector2 to, Vector2 corner, float progress)
+    {
+        float firstLength = Vector2.Distance(from, corner);
+        float secondLength = Vector2.Distance(corner, to);
+        float distance = (firstLength + secondLength) * Mathf.Clamp01(progress);
+        if (distance <= firstLength && firstLength > .001f)
+            return Vector2.Lerp(from, corner, distance / firstLength);
+        return secondLength > .001f
+            ? Vector2.Lerp(corner, to, (distance - firstLength) / secondLength) : to;
+    }
+
+    private static float DistanceToRoute(Vector2 player, Vector2 from, Vector2 corner, Vector2 to)
+    {
+        return Mathf.Min(DistanceToSegment(player, from, corner), DistanceToSegment(player, corner, to));
+    }
+
+    private static float DistanceToSegment(Vector2 point, Vector2 from, Vector2 to)
+    {
+        Vector2 delta = to - from;
+        float t = delta.sqrMagnitude > .001f ? Mathf.Clamp01(Vector2.Dot(point - from, delta) / delta.sqrMagnitude) : 0;
+        return Vector2.Distance(point, from + delta * t);
     }
 
     private BossPose CannonBodyPoseAt(float time, bool preview = false)
@@ -310,8 +335,21 @@ internal sealed class OrbitBreakBoss
                 float fireAt = CannonStarts[attack] + group * CannonGroupInterval;
                 float aimFrom = group == 0 ? fireAt - 1 : fireAt - CannonGroupInterval
                     + (CannonShotsPerDirection - 1) * CannonInterval + CannonTurnHold;
-                if (time < aimFrom || previousTime >= fireAt - CannonAimLockTime) continue;
                 int index = attack * CannonDirectionCount + group;
+                if (time >= aimFrom && !cannonRoutesPlanned[index])
+                {
+                    // Pick the diagonally opposite corner from the player's current
+                    // position at departure, and avoid cutting straight through them.
+                    Vector2 destination = new Vector2(player.x < 500 ? 800 : 200, player.y < 280 ? 425 : 135);
+                    Vector2 from = group == 0 ? HomeCenter(CannonStarts[attack] - 1) : cannonStops[index - 1];
+                    Vector2 verticalFirst = new Vector2(from.x, destination.y);
+                    Vector2 horizontalFirst = new Vector2(destination.x, from.y);
+                    cannonStops[index] = destination;
+                    cannonRouteCorners[index] = DistanceToRoute(player, from, verticalFirst, destination)
+                        > DistanceToRoute(player, from, horizontalFirst, destination) ? verticalFirst : horizontalFirst;
+                    cannonRoutesPlanned[index] = true;
+                }
+                if (time < aimFrom || previousTime >= fireAt - CannonAimLockTime) continue;
                 cannonAimAngles[index] = TrackedCannonAngle(cannonStops[index], player);
             }
         }

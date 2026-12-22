@@ -11,8 +11,7 @@ internal sealed class BeatRushApproach
     public static readonly Vector2 StartPosition = new Vector2(500, RouteHeight - 80);
     public static readonly Vector2 ArenaEntrance = new Vector2(500, 480);
     private const float GateY = 96;
-    private static readonly Color Deep = new Color(.025f, .04f, .085f);
-    private static readonly Color Floor = new Color(.05f, .085f, .16f);
+    private static readonly Color Deep = Color.black;
     private static readonly Color Mint = new Color(.47f, 1, .78f);
     private static readonly Color Violet = new Color(.7f, .34f, 1);
     private GUIStyle hintStyle;
@@ -37,20 +36,6 @@ internal sealed class BeatRushApproach
         float camera = CameraY(player.y);
         float pulse = Mathf.Exp(-Mathf.Repeat(time, .5f) * 10);
         DrawBox(0, 0, 1000, 560, Deep);
-        DrawBox(Left - 25, 0, Right - Left + 50, 560, new Color(.075f, .055f, .17f));
-        DrawBox(Left, 0, Right - Left, 560, Floor);
-
-        // Floor markings move with the camera, giving the passage real height.
-        int firstRow = Mathf.FloorToInt(camera / 40) * 40;
-        for (int worldY = firstRow; worldY <= camera + 560; worldY += 40)
-        {
-            float y = worldY - camera;
-            DrawBox(Left, y, Right - Left, 1, new Color(.12f, .17f, .25f));
-            DrawBox(0, y, Left - 34, 1, new Color(.05f, .075f, .13f));
-            DrawBox(Right + 34, y, 1000 - Right - 34, 1, new Color(.05f, .075f, .13f));
-        }
-        for (int x = (int)Left + 40; x < Right; x += 40)
-            DrawBox(x, 0, 1, 560, new Color(.09f, .135f, .23f));
 
         DrawBox(Left - 6, 0, 6, 560, new Color(Violet.r, Violet.g, Violet.b, .65f));
         DrawBox(Right, 0, 6, 560, new Color(Violet.r, Violet.g, Violet.b, .65f));
@@ -68,8 +53,6 @@ internal sealed class BeatRushApproach
             DrawLine(new Vector2(500, y - 7), new Vector2(519, y + 10), 4, arrow);
             DrawBox(Left - 24, y - 15, 12, 30, new Color(Violet.r, Violet.g, Violet.b, .22f + .45f * pulse));
             DrawBox(Right + 12, y - 15, 12, 30, new Color(Violet.r, Violet.g, Violet.b, .22f + .45f * pulse));
-            DrawBox(Left - 92, y - 24, 48, 48, new Color(.11f, .08f, .22f));
-            DrawBox(Right + 44, y - 24, 48, 48, new Color(.11f, .08f, .22f));
         }
 
         DrawGate(GateY - camera, GateProgress(player.y), pulse);
