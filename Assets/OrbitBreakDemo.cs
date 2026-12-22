@@ -17,9 +17,21 @@ public class OrbitBreakDemo : MonoBehaviour
     {
         public Vector2 position;
         public float born;
+        public int health;
+    }
+    struct PlayerFragment
+    {
+        public Vector2 position, velocity;
+        public float born, spin;
     }
     readonly List<Beam> beams = new List<Beam>();
     readonly List<DashEcho> dashEchoes = new List<DashEcho>();
+    readonly List<PlayerFragment> playerFragments = new List<PlayerFragment>();
+    const int MaxHealth = 6;
+    const float FragmentLifetime = .7f;
+    // Remove the corners first, keeping the surviving pieces connected.
+    static readonly int[] PlayerPieceOrder = { 0, 2, 5, 3, 1, 4 };
+    float fragmentTime;
     const float EchoLifetime = .28f;
     const float EchoInterval = .018f;
     const int SampleRate = 24000;
@@ -178,6 +190,8 @@ public class OrbitBreakDemo : MonoBehaviour
         laserEffects.Reset();
         screenShake.Reset();
         dashEchoes.Clear();
+        playerFragments.Clear();
+        fragmentTime = 0;
         lastEchoTime = float.NegativeInfinity;
         boss.Reset();
         pos = new Vector2(500,280);
@@ -185,7 +199,7 @@ public class OrbitBreakDemo : MonoBehaviour
         victoryStarted = false;
         victoryElapsed = 0;
         dash = -1;
-        hp = 3;
+        hp = MaxHealth;
         paused = false;
     }
     void Restart()
@@ -222,6 +236,14 @@ public class OrbitBreakDemo : MonoBehaviour
     void Update()
     {
         if(boss == null || laserEffects == null || screenShake == null || title == null || approach == null) return;
+        // Continue the final shatter after combat and music stop; freeze on pause.
+        if(!paused)
+        {
+            fragmentTime += Time.unscaledDeltaTime;
+            for(int i = playerFragments.Count - 1; i >= 0; i--)
+                if(fragmentTime - playerFragments[i].born >= FragmentLifetime)
+                    playerFragments.RemoveAt(i);
+        }
 #if ENABLE_INPUT_SYSTEM
         var k = Keyboard.current;
         if(k==null) return;
@@ -394,12 +416,31 @@ public class OrbitBreakDemo : MonoBehaviour
         if(!fast || (pos - previousPos).sqrMagnitude < .001f || time - lastEchoTime < EchoInterval)
             return;
 
-        dashEchoes.Add(new DashEcho { position = previousPos, born = time });
+        dashEchoes.Add(new DashEcho { position = previousPos, born = time, health = hp });
         lastEchoTime = time;
     }
 
     void TakeDamage()
     {
+        if(hp <= 0 || time < shield) return;
+        int piece = PlayerPieceOrder[MaxHealth - hp];
+        Vector2 corner = pos + new Vector2(-9 + piece % 3 * 6, -9 + piece / 3 * 9);
+        for(int row = 0; row < 3; row++)
+        {
+            for(int column = 0; column < 2; column++)
+            {
+                Vector2 center = corner + new Vector2(column * 3 + 1.5f, row * 3 + 1.5f);
+                Vector2 outward = (center - pos).normalized;
+                playerFragments.Add(new PlayerFragment
+                {
+                    position = center,
+                    velocity = outward * (65 + row * 19 + column * 13) + new Vector2(0, -35),
+                    born = fragmentTime,
+                    spin = (column == 0 ? -1 : 1) * (180 + row * 95)
+                });
+            }
+        }
+        dashEchoes.Clear();
         shield = time + 1.3f;
         if(--hp == 0) music.Stop();
     }
@@ -419,14 +460,46 @@ public class OrbitBreakDemo : MonoBehaviour
             Color afterimage = new Color(Mint.r, Mint.g, Mint.b, .65f * fade * fade);
             float y = echo.position.y - cameraY;
             Box(echo.position.x - glowSize / 2, y - glowSize / 2, glowSize, glowSize, glow);
-            Box(echo.position.x - squareSize / 2, y - squareSize / 2, squareSize, squareSize, afterimage);
+            DrawPlayerPieces(new Vector2(echo.position.x, y), squareSize, echo.health, afterimage, false);
+        }
+    }
+    static void DrawPlayerPieces(Vector2 center, float size, int health, Color color, bool showCore)
+    {
+        float scale = size / 18;
+        for(int i = MaxHealth - health; i < MaxHealth; i++)
+        {
+            int piece = PlayerPieceOrder[i];
+            float x = -9 + piece % 3 * 6;
+            float y = -9 + piece / 3 * 9;
+            Box(center.x + x * scale, center.y + y * scale, 6 * scale, 9 * scale, color);
+            if(!showCore) continue;
+            // Clip the dash indicator to the pieces that are still attached.
+            float left = Mathf.Max(x, -4), top = Mathf.Max(y, -4);
+            float right = Mathf.Min(x + 6, 4), bottom = Mathf.Min(y + 9, 4);
+            if(right > left && bottom > top)
+                Box(center.x + left * scale, center.y + top * scale,
+                    (right - left) * scale, (bottom - top) * scale, new Color(.09f,.14f,.23f));
+        }
+    }
+    void DrawPlayerFragments(float cameraY)
+    {
+        foreach(PlayerFragment fragment in playerFragments)
+        {
+            float age = Mathf.Clamp(fragmentTime - fragment.born, 0, FragmentLifetime);
+            float fade = 1 - age / FragmentLifetime;
+            Vector2 center = fragment.position + fragment.velocity * age + new Vector2(0, 110 * age * age);
+            center.y -= cameraY;
+            Matrix4x4 previous = GUI.matrix;
+            GUI.matrix = previous * Matrix4x4.TRS(center, Quaternion.Euler(0, 0, fragment.spin * age), Vector3.one);
+            Box(-1.5f, -1.5f, 3, 3, new Color(Mint.r, Mint.g, Mint.b, fade));
+            GUI.matrix = previous;
         }
     }
     void DrawPlayer(float cameraY = 0)
     {
-        float y = pos.y - cameraY;
-        Box(pos.x-9,y-9,18,18,time<shield?Color.white:Mint);
-        if(time-dash>=.72f) Box(pos.x-4,y-4,8,8,new Color(.09f,.14f,.23f));
+        DrawPlayerFragments(cameraY);
+        DrawPlayerPieces(new Vector2(pos.x, pos.y - cameraY), 18, hp,
+            time < shield ? Color.white : Mint, time - dash >= .72f);
     }
     void OnGUI()
     {
@@ -486,10 +559,11 @@ public class OrbitBreakDemo : MonoBehaviour
         laserEffects.DrawFragments(time);
         DrawPlayer();
         GUI.matrix=arenaMatrix;
-        for(int i=0;i<hp;i++) Box(24+22*i,24,15,15,Mint);
+        for(int i=0;i<MaxHealth;i++)
+            Box(24+22*i,24,15,15,i<hp ? Mint : new Color(.16f,.22f,.29f));
         Box(0,554,time*1000/StageDuration,6,Mint);
         GUI.color=Color.white;
-        GUI.Label(new Rect(115,20,860,30),"VIOLET WARDEN    /    120 BPM          WASD   MOVE       SPACE   DASH       P   PAUSE       M   MUTE");
+        GUI.Label(new Rect(170,20,815,30),"VIOLET WARDEN    /    120 BPM          WASD   MOVE       SPACE   DASH       P   PAUSE       M   MUTE");
         if(time < .3f)
             BeatRushApproach.DrawTransition(1 - time / .3f);
         if(clearShown && !paused)
@@ -527,7 +601,7 @@ public class OrbitBreakDemo : MonoBehaviour
         GUI.Label(new Rect(0,190,1000,90),"STAGE CLEAR",heading);
         GUI.color = new Color(1,1,1,progress);
         var detail = new GUIStyle(GUI.skin.label){fontSize=20,alignment=TextAnchor.MiddleCenter};
-        GUI.Label(new Rect(0,278,1000,36),"HP  "+hp+" / 3",detail);
+        GUI.Label(new Rect(0,278,1000,36),"HP  "+hp+" / "+MaxHealth,detail);
         var hint = new GUIStyle(GUI.skin.label){fontSize=18,alignment=TextAnchor.MiddleCenter};
         GUI.Label(new Rect(0,328,1000,40),"ENTER  /  RETRY",hint);
     }

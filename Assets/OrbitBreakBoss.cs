@@ -27,6 +27,8 @@ internal sealed class OrbitBreakBoss
     private const int CannonVolleyCount = CannonShotsPerDirection * CannonDirectionCount;
     private const float CannonGroupInterval = 2f;
     private const float CannonTurnHold = .18f;
+    private const float CannonAimLockTime = .18f;
+    private const float CannonInitialSpinLead = .58f;
     private const float CannonLastShotOffset =
         (CannonDirectionCount - 1) * CannonGroupInterval + (CannonShotsPerDirection - 1) * CannonInterval;
     private static readonly float[] CannonSweepOffsets = { 0, 15, -34 };
@@ -35,7 +37,7 @@ internal sealed class OrbitBreakBoss
     private const float CannonHoldAfterLastShot = .2f;
     private const float CannonRecoilDuration = .18f;
     private const float HeavyRadius = 35f;
-    private const float HeavySpeed = 480f;
+    private const float HeavySpeed = 528f;
     private const float RailTrailDuration = .56f;
     private const float RailSegmentLength = 32f;
     private const float RailFragmentInterval = 38f;
@@ -168,6 +170,14 @@ internal sealed class OrbitBreakBoss
         }
 
         return new BossPose(HomeCenter(time));
+    }
+
+    private static BossPose CannonBodyPoseAt(float time, bool preview = false)
+    {
+        BossPose pose = PoseAt(time, preview);
+        // Only the central body and its fixed cannons perform the aiming turn.
+        float turn = preview ? 0 : CannonAimOffset(time) + CannonSpinOffset(time);
+        return new BossPose(pose.Center, pose.Angle + turn, pose.Scale);
     }
 
     private static Vector2 ArmJoint(BossPose pose, float time, int side, int index)
@@ -326,7 +336,7 @@ internal sealed class OrbitBreakBoss
                 if (direction == CannonDirectionCount - 1 || groupElapsed <= turnStart)
                     return CannonSweepOffsets[direction];
 
-                float turn = (groupElapsed - turnStart) / (CannonGroupInterval - turnStart);
+                float turn = (groupElapsed - turnStart) / (CannonGroupInterval - CannonAimLockTime - turnStart);
                 return Mathf.SmoothStep(CannonSweepOffsets[direction], CannonSweepOffsets[direction + 1], turn);
             }
 
@@ -336,18 +346,38 @@ internal sealed class OrbitBreakBoss
         return 0;
     }
 
+    private static float CannonSpinOffset(float time)
+    {
+        foreach (float start in CannonStarts)
+        {
+            float elapsed = time - start;
+            if (elapsed < -CannonInitialSpinLead || elapsed >= CannonLastShotOffset)
+                continue;
+
+            // Turn the body once after deployment, then lock before firing.
+            if (elapsed < 0)
+                return Mathf.SmoothStep(0, 360,
+                    (elapsed + CannonInitialSpinLead) / (CannonInitialSpinLead - CannonAimLockTime));
+
+            int direction = Mathf.FloorToInt(elapsed / CannonGroupInterval);
+            float groupElapsed = elapsed - direction * CannonGroupInterval;
+            float turnStart = (CannonShotsPerDirection - 1) * CannonInterval + CannonTurnHold;
+            if (direction < CannonDirectionCount - 1 && groupElapsed > turnStart)
+                return Mathf.SmoothStep(0, 360,
+                    (groupElapsed - turnStart) / (CannonGroupInterval - CannonAimLockTime - turnStart));
+        }
+        return 0;
+    }
+
     private static Vector2 CannonMount(float time, int index)
     {
-        Vector2 local = new Vector2((index - 1) * 43, index == 1 ? 83 : 72);
-        float angle = CannonAimOffset(time) * Mathf.Deg2Rad;
-        float c = Mathf.Cos(angle);
-        float s = Mathf.Sin(angle);
-        return new Vector2(local.x * c - local.y * s, local.x * s + local.y * c);
+        return new Vector2((index - 1) * 43, index == 1 ? 83 : 72);
     }
 
     private static float CannonAngle(float time, int index)
     {
-        return 90 + (1 - index) * 16 + CannonAimOffset(time);
+        // Barrels stay fixed relative to the body; BossPose supplies the rotation.
+        return 90 + (1 - index) * 16;
     }
 
     private static Vector2 CannonDirection(float time, int index)
@@ -380,7 +410,7 @@ internal sealed class OrbitBreakBoss
 
     private void FireHeavyCannon(float time, int index)
     {
-        BossPose pose = PoseAt(time);
+        BossPose pose = CannonBodyPoseAt(time);
         Vector2 direction = CannonDirection(time, index);
         bullets.Add(new Bullet
         {
@@ -409,6 +439,7 @@ internal sealed class OrbitBreakBoss
             }
         }
 
+        pose = CannonBodyPoseAt(time);
         for (int i = 0; i < 3; i++)
         {
             float deployment = CannonDeployment(time, i);
@@ -488,7 +519,7 @@ internal sealed class OrbitBreakBoss
         float pulse = Mathf.Pow(Mathf.Max(0, Mathf.Cos(time * 4 * Mathf.PI)), 8);
 
         if (!preview && !appearing && !defeating)
-            DrawAttackWarnings(time, pose);
+            DrawAttackWarnings(time, CannonBodyPoseAt(time));
 
         // Linked arms with rotating hollow joints and illuminated claw grips.
         for (int side = -1; side <= 1; side += 2)
@@ -541,6 +572,8 @@ internal sealed class OrbitBreakBoss
             }
         }
 
+        // Arms use the base pose above; the body and cannons share this turn.
+        pose = CannonBodyPoseAt(time, preview || appearing);
         if (!preview && !appearing)
         {
             for (int i = 0; i < 3; i++)
@@ -607,12 +640,13 @@ internal sealed class OrbitBreakBoss
 
     private void DrawDefeatEffects(BossPose pose, float combatTime, float elapsed)
     {
+        BossPose armPose = PoseAt(combatTime);
         DrawExplosion(pose.Center, elapsed, 36, 0, false);
         for (int side = -1; side <= 1; side += 2)
         {
             for (int i = 0; i < JointRadii.Length; i++)
             {
-                Vector2 point = ArmJoint(pose, combatTime, side, i);
+                Vector2 point = ArmJoint(armPose, combatTime, side, i);
                 DrawExplosion(point, elapsed - ArmBreakTime(side, i), JointRadii[i] * pose.Scale,
                     9 + (side + 1) * 4 + i, false);
             }
@@ -760,6 +794,11 @@ internal sealed class OrbitBreakBoss
                 DrawLine(new Vector2(x + 15, RushY), new Vector2(x, RushY + 13), 3, Lavender);
             }
         }
+
+        // Show the firing lanes once the rotating body has settled.
+        float spin = CannonSpinOffset(time);
+        if (spin > 0 && spin < 360)
+            return;
 
         for (int i = 0; i < 3; i++)
         {
