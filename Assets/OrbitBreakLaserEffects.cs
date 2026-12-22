@@ -10,9 +10,9 @@ internal sealed class OrbitBreakLaserEffects
     private const float HalfBeamWidth = 32;
     private const float GlowWidth = 56;
     private const float BeamDuration = .21f;
-    private static readonly Color Violet = new Color(.68f, .28f, 1);
-    private static readonly Color Lavender = new Color(.91f, .72f, 1);
-    private static readonly Color Iris = new Color(.38f, .95f, 1);
+    private static readonly Color Crimson = new Color(1f, .08f, .12f);
+    private static readonly Color Scarlet = new Color(1f, .32f, .27f);
+    private static readonly Color Ember = new Color(1f, .16f, .06f);
 
     private struct BeamArt
     {
@@ -105,7 +105,7 @@ internal sealed class OrbitBreakLaserEffects
                 float along = Mathf.Lerp(span.x, span.y, progress);
                 Vector2 point = center + axis * along + normal * side * Range(27, 35);
                 AddFragment(point, normal * side * Range(115, 265) + axis * Range(-70, 70), time,
-                    i % 4 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet);
+                    i % 4 == 0 ? Ember : i % 2 == 0 ? Scarlet : Crimson);
             }
         }
     }
@@ -127,7 +127,7 @@ internal sealed class OrbitBreakLaserEffects
             {
                 Vector2 point = center + normal * side * radius * Range(.86f, 1.04f) + axis * Range(-8, 8);
                 Vector2 velocity = normal * side * Range(130, 285) + axis * Range(-55, 75);
-                AddFragment(point, velocity, time, i % 3 == 0 ? Iris : i % 2 == 0 ? Lavender : Violet);
+                AddFragment(point, velocity, time, i % 3 == 0 ? Ember : i % 2 == 0 ? Scarlet : Crimson);
             }
         }
     }
@@ -262,7 +262,7 @@ internal sealed class OrbitBreakLaserEffects
                     }
                     if (distance > 12 && distance < 24 &&
                         Mathf.Repeat(distanceAlong + distance * .65f, 38) < 3)
-                        active[index] = Color32.Lerp(active[index], (Color32)Lavender, .35f);
+                        active[index] = Color32.Lerp(active[index], (Color32)Scarlet, .35f);
                 }
                 distanceAcross -= sin * 2;
                 distanceAlong += cos * 2;
@@ -275,17 +275,17 @@ internal sealed class OrbitBreakLaserEffects
         if (distance > HalfBeamWidth)
         {
             float falloff = Mathf.Clamp01(1 - (distance - HalfBeamWidth) / (GlowWidth - HalfBeamWidth));
-            return new Color(Violet.r, Violet.g, Violet.b, .3f * falloff * falloff);
+            return new Color(Crimson.r, Crimson.g, Crimson.b, .3f * falloff * falloff);
         }
         if (distance < 4)
-            return new Color(.96f, .99f, 1);
+            return new Color(1, .66f, .58f);
         if (distance < 10)
-            return Lavender;
+            return Scarlet;
         if (distance >= 26 && distance < 29)
-            return Iris;
+            return Ember;
         if (distance >= 29)
-            return Lavender;
-        return Color.Lerp(new Color(.48f, .18f, .95f), Violet, distance / HalfBeamWidth);
+            return Scarlet;
+        return Color.Lerp(new Color(.68f, .025f, .06f), Crimson, distance / HalfBeamWidth);
     }
 
     private static Color WarningColor(float distance)
@@ -293,7 +293,7 @@ internal sealed class OrbitBreakLaserEffects
         if (distance > HalfBeamWidth)
             return Color.clear;
         if (distance < 2 || distance >= 28)
-            return new Color(Lavender.r, Lavender.g, Lavender.b, .88f);
-        return new Color(Violet.r, Violet.g, Violet.b, .17f);
+            return new Color(Scarlet.r, Scarlet.g, Scarlet.b, .88f);
+        return new Color(Crimson.r, Crimson.g, Crimson.b, .17f);
     }
 }

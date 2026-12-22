@@ -82,31 +82,33 @@ internal sealed class BeatRushApproach
         if (y < -130 || y > 690)
             return;
 
-        DrawBox(Left - 35, y - 80, Right - Left + 70, 166, new Color(.115f, .065f, .25f));
-        DrawBox(Left, y - 58, Right - Left, 118, new Color(.18f, .085f, .34f));
+        Color crimson = new Color(1, .08f, .12f);
+        Color scarlet = new Color(1, .32f, .27f);
+        DrawBox(Left - 35, y - 80, Right - Left + 70, 166, new Color(.25f, .035f, .05f));
+        DrawBox(Left, y - 58, Right - Left, 118, new Color(.34f, .045f, .065f));
         float light = opening * (.45f + .15f * pulse);
-        DrawBox(Left + 12, y - 48, Right - Left - 24, 98, new Color(Violet.r, Violet.g, Violet.b, light));
+        DrawBox(Left + 12, y - 48, Right - Left - 24, 98, new Color(crimson.r, crimson.g, crimson.b, light));
         for (int i = 0; i < 4; i++)
         {
             float lineY = y - 40 + i * 27;
             DrawBox(Left + 15, lineY, Right - Left - 30, 2,
-                new Color(Mint.r, Mint.g, Mint.b, opening * .5f));
+                new Color(scarlet.r, scarlet.g, scarlet.b, opening * .5f));
         }
 
         float doorWidth = (Right - Left) * .5f * (1 - opening);
         if (doorWidth > 0)
         {
-            DrawBox(Left, y - 58, doorWidth, 118, new Color(.12f, .085f, .24f));
-            DrawBox(Right - doorWidth, y - 58, doorWidth, 118, new Color(.12f, .085f, .24f));
+            DrawBox(Left, y - 58, doorWidth, 118, new Color(.24f, .035f, .05f));
+            DrawBox(Right - doorWidth, y - 58, doorWidth, 118, new Color(.24f, .035f, .05f));
             float edge = Mathf.Min(4, doorWidth);
-            DrawBox(Left + doorWidth - edge, y - 58, edge, 118, Violet);
-            DrawBox(Right - doorWidth, y - 58, edge, 118, Violet);
+            DrawBox(Left + doorWidth - edge, y - 58, edge, 118, crimson);
+            DrawBox(Right - doorWidth, y - 58, edge, 118, crimson);
         }
 
-        DrawBox(Left - 23, y - 70, 25, 144, Violet);
-        DrawBox(Right - 2, y - 70, 25, 144, Violet);
-        DrawBox(Left - 23, y - 70, Right - Left + 46, 9, Mint);
-        DrawBox(Left - 23, y + 65, Right - Left + 46, 7, Mint);
+        DrawBox(Left - 23, y - 70, 25, 144, crimson);
+        DrawBox(Right - 2, y - 70, 25, 144, crimson);
+        DrawBox(Left - 23, y - 70, Right - Left + 46, 9, scarlet);
+        DrawBox(Left - 23, y + 65, Right - Left + 46, 7, scarlet);
         DrawHint("VIOLET WARDEN", y - 92);
     }
 

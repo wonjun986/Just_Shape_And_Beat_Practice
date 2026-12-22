@@ -32,6 +32,9 @@ public class OrbitBreakDemo : MonoBehaviour
     // Remove the corners first, keeping the surviving pieces connected.
     static readonly int[] PlayerPieceOrder = { 0, 2, 5, 3, 1, 4 };
     float fragmentTime;
+    readonly Texture2D[] playerShapes = new Texture2D[MaxHealth + 1];
+    Vector2 playerSquash = Vector2.one;
+    Vector2 squashVelocity;
     const float EchoLifetime = .28f;
     const float EchoInterval = .018f;
     const int SampleRate = 24000;
@@ -60,6 +63,7 @@ public class OrbitBreakDemo : MonoBehaviour
 
     void Awake()
     {
+        CreatePlayerShapes();
         boss = new OrbitBreakBoss();
         title = new BeatRushTitle();
         approach = new BeatRushApproach();
@@ -91,6 +95,7 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
         MixCannonSounds(data, rate, introSamples);
+        MixWallImpacts(data, rate, introSamples);
         MixDefeatMusic(data, rate, (int)(rate * StageDuration));
         stageClip = AudioClip.Create("Solar Tide",data.Length,1,rate,false);
         stageClip.SetData(data,0);
@@ -108,7 +113,7 @@ public class OrbitBreakDemo : MonoBehaviour
     static void FillIntroMusic(float[] data, int rate)
     {
         const float beatDuration = .5f;
-        float[] notes = { 110, 165, 220, 330 };
+        float[] notes = { 110, 165, 220, 330, 165, 220, 330, 440 };
         int samplesPerBeat = (int)(rate * beatDuration);
         for(int beatIndex=0; beatIndex<notes.Length; beatIndex++)
         {
@@ -143,6 +148,26 @@ public class OrbitBreakDemo : MonoBehaviour
             }
         }
     }
+    static void MixWallImpacts(float[] data, int rate, int introSamples)
+    {
+        foreach(float impact in OrbitBreakBoss.WallImpactTimes)
+        {
+            int start = introSamples + Mathf.RoundToInt(impact * rate);
+            int duration = Mathf.RoundToInt(.38f * rate);
+            uint noiseState = 0x9b41c3u;
+            for(int j = 0; j < duration && start + j < data.Length; j++)
+            {
+                float t = j / (float)rate;
+                noiseState = unchecked(noiseState * 1664525u + 1013904223u);
+                float noise = (noiseState >> 8) / 8388608f - 1;
+                float thud = .64f * Mathf.Sin(2 * Mathf.PI * (75 * t - 60 * t * t)) * Mathf.Exp(-13 * t);
+                float crack = .28f * noise * Mathf.Exp(-36 * t);
+                float envelope = Mathf.Clamp01(j / 24f) * Mathf.Clamp01((duration - 1 - j) / 100f);
+                data[start + j] = Mathf.Clamp(data[start + j] + (thud + crack) * envelope, -.98f, .98f);
+            }
+        }
+    }
+
     static void MixDefeatMusic(float[] data, int rate, int offset)
     {
         foreach(float hit in OrbitBreakBoss.DefeatImpactTimes)
@@ -177,6 +202,8 @@ public class OrbitBreakDemo : MonoBehaviour
     }
     void OnDestroy()
     {
+        foreach(Texture2D shape in playerShapes)
+            if(shape) Destroy(shape);
         if(music) music.Stop();
         if(stageClip) Destroy(stageClip);
         if(titleClip) Destroy(titleClip);
@@ -186,6 +213,8 @@ public class OrbitBreakDemo : MonoBehaviour
     }
     void ResetRound()
     {
+        playerSquash = Vector2.one;
+        squashVelocity = Vector2.zero;
         beams.Clear();
         laserEffects.Reset();
         screenShake.Reset();
@@ -318,8 +347,9 @@ public class OrbitBreakDemo : MonoBehaviour
                         QueueBeam(pos, angle + 90, fire);
                 }
             }
-            boss.Step(combatTime, dt, laserEffects, screenShake);
-            if(!fast && time>=shield && boss.HitsPlayer(combatTime, pos))
+            boss.Step(combatTime, dt, pos, laserEffects, screenShake);
+            if(time>=shield && (boss.TouchesPlayer(combatTime, pos)
+                || (!fast && boss.HitsPlayer(combatTime, pos))))
                 TakeDamage();
             for(int i=beams.Count-1;i>=0;i--)
             {
@@ -401,6 +431,13 @@ public class OrbitBreakDemo : MonoBehaviour
         pos += direction * (fast ? 1050 : 295) * dt;
         pos.x = Mathf.Clamp(pos.x, left, right);
         pos.y = Mathf.Clamp(pos.y, top, bottom);
+        Vector2 movement = (pos - previousPos).sqrMagnitude > .001f ? direction : Vector2.zero;
+        float stretch = fast ? .28f : .10f;
+        Vector2 targetShape = new Vector2(
+            1 + (Mathf.Abs(movement.x) - Mathf.Abs(movement.y)) * stretch,
+            1 + (Mathf.Abs(movement.y) - Mathf.Abs(movement.x)) * stretch);
+        playerSquash = Vector2.SmoothDamp(playerSquash, targetShape, ref squashVelocity, .09f,
+            Mathf.Infinity, dt);
         UpdateDashEchoes(previousPos, fast);
     }
     void QueueBeam(Vector2 point, float angle, float fire)
@@ -423,6 +460,7 @@ public class OrbitBreakDemo : MonoBehaviour
     void TakeDamage()
     {
         if(hp <= 0 || time < shield) return;
+        squashVelocity += new Vector2(-4, 4);
         int piece = PlayerPieceOrder[MaxHealth - hp];
         Vector2 corner = pos + new Vector2(-9 + piece % 3 * 6, -9 + piece / 3 * 9);
         for(int row = 0; row < 3; row++)
@@ -460,26 +498,51 @@ public class OrbitBreakDemo : MonoBehaviour
             Color afterimage = new Color(Mint.r, Mint.g, Mint.b, .65f * fade * fade);
             float y = echo.position.y - cameraY;
             Box(echo.position.x - glowSize / 2, y - glowSize / 2, glowSize, glowSize, glow);
-            DrawPlayerPieces(new Vector2(echo.position.x, y), squareSize, echo.health, afterimage, false);
+            DrawPlayerPieces(new Vector2(echo.position.x, y), squareSize, echo.health, afterimage);
         }
     }
-    static void DrawPlayerPieces(Vector2 center, float size, int health, Color color, bool showCore)
+    void CreatePlayerShapes()
     {
-        float scale = size / 18;
-        for(int i = MaxHealth - health; i < MaxHealth; i++)
+        const int resolution = 64;
+        const float pixelSize = 18f / resolution;
+        const float cornerRadius = 3;
+        for(int health = 1; health <= MaxHealth; health++)
         {
-            int piece = PlayerPieceOrder[i];
-            float x = -9 + piece % 3 * 6;
-            float y = -9 + piece / 3 * 9;
-            Box(center.x + x * scale, center.y + y * scale, 6 * scale, 9 * scale, color);
-            if(!showCore) continue;
-            // Clip the dash indicator to the pieces that are still attached.
-            float left = Mathf.Max(x, -4), top = Mathf.Max(y, -4);
-            float right = Mathf.Min(x + 6, 4), bottom = Mathf.Min(y + 9, 4);
-            if(right > left && bottom > top)
-                Box(center.x + left * scale, center.y + top * scale,
-                    (right - left) * scale, (bottom - top) * scale, new Color(.09f,.14f,.23f));
+            bool[] attached = new bool[MaxHealth];
+            for(int i = MaxHealth - health; i < MaxHealth; i++) attached[PlayerPieceOrder[i]] = true;
+            var pixels = new Color32[resolution * resolution];
+            for(int y = 0; y < resolution; y++)
+            {
+                for(int x = 0; x < resolution; x++)
+                {
+                    float localX = (x + .5f) * pixelSize - 9;
+                    float localY = 9 - (y + .5f) * pixelSize;
+                    int piece = Mathf.Clamp((int)((localX + 9) / 6), 0, 2)
+                        + Mathf.Clamp((int)((localY + 9) / 9), 0, 1) * 3;
+                    float qx = Mathf.Abs(localX) - (9 - cornerRadius);
+                    float qy = Mathf.Abs(localY) - (9 - cornerRadius);
+                    float distance = new Vector2(Mathf.Max(qx, 0), Mathf.Max(qy, 0)).magnitude
+                        + Mathf.Min(Mathf.Max(qx, qy), 0) - cornerRadius;
+                    float alpha = attached[piece] ? Mathf.Clamp01(.5f - distance / pixelSize) : 0;
+                    pixels[y * resolution + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255));
+                }
+            }
+            var shape = new Texture2D(resolution, resolution, TextureFormat.RGBA32, false)
+            {
+                name = "Soft player HP " + health,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            shape.SetPixels32(pixels);
+            shape.Apply(false, true);
+            playerShapes[health] = shape;
         }
+    }
+    void DrawPlayerPieces(Vector2 center, float size, int health, Color color)
+    {
+        if(health <= 0 || !playerShapes[health]) return;
+        GUI.color = color;
+        GUI.DrawTexture(new Rect(center.x - size / 2, center.y - size / 2, size, size), playerShapes[health]);
     }
     void DrawPlayerFragments(float cameraY)
     {
@@ -498,8 +561,15 @@ public class OrbitBreakDemo : MonoBehaviour
     void DrawPlayer(float cameraY = 0)
     {
         DrawPlayerFragments(cameraY);
-        DrawPlayerPieces(new Vector2(pos.x, pos.y - cameraY), 18, hp,
-            time < shield ? Color.white : Mint, time - dash >= .72f);
+        Vector2 center = new Vector2(pos.x, pos.y - cameraY);
+        Matrix4x4 previous = GUI.matrix;
+        Vector3 squash = new Vector3(Mathf.Clamp(playerSquash.x, .75f, 1.3f),
+            Mathf.Clamp(playerSquash.y, .75f, 1.3f), 1);
+        GUI.matrix = previous * Matrix4x4.TRS(center, Quaternion.identity, squash)
+            * Matrix4x4.Translate(-center);
+        DrawPlayerPieces(center, 18, hp,
+            time < shield ? Color.white : Mint);
+        GUI.matrix = previous;
     }
     void OnGUI()
     {
